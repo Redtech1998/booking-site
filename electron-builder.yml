@@ -4,12 +4,14 @@ copyright: Copyright © 2026 RSE Post Production House
 directories:
   output: /tmp/rse-os-dist
   buildResources: electron
+afterPack: electron/afterPack.js
 files:
   - electron/**/*
   - package.json
 mac:
   category: public.app-category.productivity
   icon: electron/AppIcon.icns
+  identity: null
   target:
     - target: dmg
       arch:
