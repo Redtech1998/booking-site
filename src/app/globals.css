@@ -40,10 +40,10 @@
     color: #f5e6cc;
   }
 
-  ::-webkit-scrollbar { width: 5px; height: 5px; }
-  ::-webkit-scrollbar-track { background: transparent; }
-  ::-webkit-scrollbar-thumb { @apply bg-line rounded-full; }
-  ::-webkit-scrollbar-thumb:hover { @apply bg-ink-3; }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: rgba(0, 0, 0, 0.03); border-radius: 9999px; }
+  ::-webkit-scrollbar-thumb { background: rgba(107, 46, 76, 0.25); border-radius: 9999px; }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(107, 46, 76, 0.5); }
 }
 
 @layer components {

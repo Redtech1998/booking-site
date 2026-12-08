@@ -1,4 +1,4 @@
-const { app, BrowserWindow, shell, Menu } = require("electron");
+const { app, BrowserWindow, shell, Menu, powerMonitor } = require("electron");
 const http = require("http");
 const https = require("https");
 const path = require("path");
@@ -130,6 +130,8 @@ function setupMenu(win) {
     app.dock.setMenu(dockMenu);
   }
 }
+
+let mainWinRef = null;
 
 async function createWindow() {
   if (process.platform === "darwin" && app.dock) {
@@ -273,6 +275,8 @@ async function createWindow() {
     Menu.buildFromTemplate(ctxTemplate).popup({ window: win });
   });
 
+  mainWinRef = win;
+
   // Open external links (Drive, WhatsApp, Frame.io) in default system browser
   win.webContents.setWindowOpenHandler(({ url }) => {
     shell.openExternal(url);
@@ -280,10 +284,29 @@ async function createWindow() {
   });
 }
 
-app.whenReady().then(createWindow);
+// Auto-logout helper when Mac shuts down or app closes in the evening
+function clearStudioSessionOnQuit() {
+  try {
+    if (mainWinRef && !mainWinRef.isDestroyed()) {
+      mainWinRef.webContents
+        .executeJavaScript("try { sessionStorage.removeItem('rse_session_user_id'); localStorage.removeItem('rse_user_id'); } catch {}")
+        .catch(() => {});
+    }
+  } catch {}
+}
+
+app.whenReady().then(() => {
+  createWindow();
+  try {
+    powerMonitor.on("shutdown", clearStudioSessionOnQuit);
+  } catch {}
+});
+
+app.on("before-quit", clearStudioSessionOnQuit);
 
 app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") app.quit();
+  clearStudioSessionOnQuit();
+  app.quit();
 });
 
 app.on("activate", () => {

@@ -39,6 +39,73 @@ export async function POST(req: Request) {
     const adminAlertRecipients =
       process.env.ADMIN_ALERT_EMAIL || "Hello@rse-edit.com, keyur@rse-edit.com, redofficegnr@gmail.com";
 
+    // 0. TASK ASSIGNMENT EMAIL TO EDITOR / TEAM MEMBER
+    if (type === "task_assigned") {
+      const editorEmail = body.editorEmail || clientEmail;
+      const editorName = body.editorName || "Team Member";
+      const assignSubject = `🎬 [નવો ટાસ્ક સોંપાયો] ${bookingCode} • ${clientName} (${studioName || "RSE Studio"})`;
+      const assignText = `
+નમસ્તે ${editorName},
+
+તમને RSE | OS માં એક નવું એડિટિંગ ટાસ્ક સોંપવામાં આવ્યું છે:
+
+બુકિંગ કોડ: ${bookingCode}
+કપલ / પ્રોજેક્ટ: ${clientName}
+સ્ટુડિયો: ${studioName || "Direct"}
+પેકેજ: ${packageName || "-"}
+સ્લોટ શરૂ તારીખ: ${slotDate || "-"}
+ડિલિવરી ટાર્ગેટ તારીખ: ${deliveryDate || "-"}
+રૉ ફૂટેજ લિંક: ${rawLink || "N/A"}
+નોંધ: ${notes || "-"}
+
+કૃપા કરીને RSE | OS ડેશબોર્ડમાં લોગિન કરીને કામ શરૂ કરો.
+- RSE Post Production House, Gandhinagar
+      `.trim();
+
+      const assignHtml = `
+<!DOCTYPE html>
+<html>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background:#FAF8F5; padding:24px; color:#1C1C1E;">
+  <div style="max-width:560px; margin:0 auto; background:#fff; border-radius:18px; border:1px solid #E4E1DA; overflow:hidden;">
+    <div style="background:#6B2E4C; padding:20px 24px; color:#fff;">
+      <div style="font-size:11px; text-transform:uppercase; letter-spacing:1px; color:#FDE68A; font-weight:bold;">RSE | OS Task Assignment</div>
+      <h2 style="margin:4px 0 0; font-size:18px;">નવો પ્રોજેક્ટ સોંપાયો: ${bookingCode}</h2>
+    </div>
+    <div style="padding:22px 24px; font-size:13px; line-height:1.6;">
+      <p style="margin:0 0 12px;">નમસ્તે <strong>${editorName}</strong>,</p>
+      <p style="margin:0 0 16px; color:#4A4A4C;">તમને નીચે મુજબનો નવો પ્રોજેક્ટ અસાઇન કરવામાં આવ્યો છે:</p>
+      <table style="width:100%; border-collapse:collapse; background:#FAF9F6; border:1px solid #E4E1DA; border-radius:10px; font-size:13px;">
+        <tr><td style="padding:8px 12px; color:#6E6E73; width:38%;">પ્રોજેક્ટ / કપલ</td><td style="padding:8px 12px; font-weight:bold;">${clientName}</td></tr>
+        <tr><td style="padding:8px 12px; color:#6E6E73;">સ્ટુડિયો</td><td style="padding:8px 12px; font-weight:bold;">${studioName || "Direct"}</td></tr>
+        <tr><td style="padding:8px 12px; color:#6E6E73;">પેકેજ</td><td style="padding:8px 12px; font-weight:bold; color:#6B2E4C;">${packageName || "-"}</td></tr>
+        <tr><td style="padding:8px 12px; color:#6E6E73;">સ્લોટ તારીખ</td><td style="padding:8px 12px; font-family:monospace; font-weight:bold;">${slotDate || "-"}</td></tr>
+        <tr><td style="padding:8px 12px; color:#6E6E73;">ડિલિવરી ટાર્ગેટ</td><td style="padding:8px 12px; font-family:monospace; font-weight:bold; color:#15803D;">${deliveryDate || "-"}</td></tr>
+        ${rawLink ? `<tr><td style="padding:8px 12px; color:#6E6E73;">ફૂટેજ લિંક</td><td style="padding:8px 12px; word-break:break-all;"><a href="${rawLink}">${rawLink}</a></td></tr>` : ""}
+        ${notes ? `<tr><td style="padding:8px 12px; color:#6E6E73;">નોંધ</td><td style="padding:8px 12px;">${notes}</td></tr>` : ""}
+      </table>
+    </div>
+    <div style="background:#FAF9F6; padding:12px 24px; font-size:11px; color:#8E8E93; border-top:1px solid #E4E1DA;">
+      RSE Post Production House • Gandhinagar
+    </div>
+  </div>
+</body>
+</html>`.trim();
+
+      const res = await sendZohoEmail({
+        to: editorEmail,
+        subject: assignSubject,
+        text: assignText,
+        html: assignHtml,
+      });
+
+      return NextResponse.json({
+        success: res.success,
+        message: res.message,
+        bookingCode,
+        recipient: editorEmail,
+      });
+    }
+
     // 1. LABH PANCHAM FESTIVE MUHURAT CONFIRMATION (WITH DIWALI & NEW YEAR GREETINGS)
     if (type === "labh_pancham_confirmation") {
       const subject = `🪔 [મુહૂર્ત બુકિંગ રસીદ] ${bookingCode} • શુભ દીપાવલી & નૂતન વર્ષાભિનંદન • RSE Post Production House`;

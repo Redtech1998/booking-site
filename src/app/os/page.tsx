@@ -6,6 +6,9 @@ import { useApp } from "@/context/AppContext";
 import { convertIndicDigitsToAscii } from "@/lib/phone";
 import { calculateRsePrice, parseDuration } from "@/lib/pricingCalculator";
 import { INDIAN_SERVICES } from "@/data/servicesData";
+import MonthlyCalendarView from "@/components/os/MonthlyCalendarView";
+import ClientLedgerModal from "@/components/os/ClientLedgerModal";
+import AiAdvisorPanel from "@/components/os/AiAdvisorPanel";
 import {
   getEffectivePermissions,
   getRoleDefaultPermissions,
@@ -171,6 +174,7 @@ export default function RseOsPage() {
     deleteBooking,
     updateBookingStatus,
     assignBooking,
+    recordBookingPayment,
     updateFrameIo,
     rescheduleBooking,
     sendFootageReminder,
@@ -310,8 +314,11 @@ export default function RseOsPage() {
   // Admin Navigation Tabs:
   // "kanban" (Work Pipeline) | "calendar" (All Bookings & Slots) | "invoices" (Billing Archive) | "staff" (Editors) | "settings" (Backup & Pricing)
   const [adminTab, setAdminTab] = useState<
-    "kanban" | "calendar" | "invoices" | "staff" | "settings" | "leaves" | "clients" | "my_desk"
+    "kanban" | "calendar" | "invoices" | "staff" | "settings" | "leaves" | "clients" | "my_desk" | "ai_advisor"
   >("kanban");
+  const [calendarSubView, setCalendarSubView] = useState<"month" | "list">("month");
+  const [selectedClientForLedger, setSelectedClientForLedger] = useState<Client | null>(null);
+  const kanbanScrollRef = useRef<HTMLDivElement | null>(null);
 
   // Invoices & Billing Archive State
   const [selectedInvoiceForView, setSelectedInvoiceForView] = useState<Invoice | null>(null);
@@ -462,6 +469,9 @@ export default function RseOsPage() {
   const [formAdvanceAmount, setFormAdvanceAmount] = useState<number>(1000);
   const [formAdvancePaid, setFormAdvancePaid] = useState<boolean>(true);
   const [formClientDays, setFormClientDays] = useState<number>(4);
+  const [formUnits, setFormUnits] = useState<number>(1);
+  const [formUnitRate, setFormUnitRate] = useState<number>(4500);
+  const [formUnitLabel, setFormUnitLabel] = useState<string>("યુનિટ");
 
   // Extra quick Indian event templates not in master booking packages
   const INDIAN_QUICK_PACKAGES: { name: string; price: number; editorDays: number; clientDays: number }[] = [
@@ -494,11 +504,28 @@ export default function RseOsPage() {
     setFormPackage(pkgName);
     const matchedMaster = services.find((s) => s.region === targetRegion && s.name === pkgName);
     if (matchedMaster) {
-      const price =
-        targetRegion === "indian"
-          ? matchedMaster.basePriceINR || 0
-          : Math.round((matchedMaster.basePriceINR || 0) / 85); // Suggested USD reference for foreign
+      const rateRaw =
+        matchedMaster.pricingType === "per_minute" && matchedMaster.ratePerMinute
+          ? matchedMaster.ratePerMinute
+          : matchedMaster.pricingType === "per_hour" && matchedMaster.ratePerHour
+          ? matchedMaster.ratePerHour
+          : matchedMaster.basePriceINR || 0;
+      const defaultUnits = matchedMaster.pricingType === "per_minute" ? 4 : 1;
+      const unitRate =
+        targetRegion === "indian" ? rateRaw : Math.round((rateRaw || 0) / 85);
+      const price = Math.round(defaultUnits * unitRate);
+      const unitLbl =
+        matchedMaster.pricingType === "per_minute"
+          ? "મિનિટ"
+          : matchedMaster.pricingType === "per_hour"
+          ? "કલાક"
+          : matchedMaster.category === "reel"
+          ? "રીલ"
+          : "યુનિટ";
       const days = matchedMaster.clientDays || 5;
+      setFormUnits(defaultUnits);
+      setFormUnitRate(unitRate);
+      setFormUnitLabel(unitLbl);
       setFormPrice(price);
       setFormAdvanceAmount(Math.round(price / 2));
       setFormClientDays(days);
@@ -512,6 +539,9 @@ export default function RseOsPage() {
         ? INDIAN_QUICK_PACKAGES.find((q) => q.name === pkgName)
         : undefined;
     if (quickEv) {
+      setFormUnits(1);
+      setFormUnitRate(quickEv.price);
+      setFormUnitLabel("પ્રોજેક્ટ");
       setFormPrice(quickEv.price);
       setFormAdvanceAmount(Math.round(quickEv.price / 2));
       setFormClientDays(quickEv.clientDays);
@@ -519,6 +549,9 @@ export default function RseOsPage() {
       return;
     }
     const fallbackPrice = targetRegion === "foreign" ? 300 : 5000;
+    setFormUnits(1);
+    setFormUnitRate(fallbackPrice);
+    setFormUnitLabel("યુનિટ");
     setFormPrice(fallbackPrice);
     setFormAdvanceAmount(Math.round(fallbackPrice / 2));
     setFormClientDays(5);
@@ -564,6 +597,28 @@ export default function RseOsPage() {
       setFormPackage("Birthday Highlight (બર્થડે હાઇલાઇટ)");
       setFormPrice(4500);
       setFormAdvanceAmount(2250);
+    }
+    setFormAdvancePaid(true);
+    setFormAssignedTo("");
+    setFormRawLink("");
+    setFormNotes("");
+    setShowNewBookingModal(true);
+  };
+
+  // Helper: Open New Booking Modal pre-filled with a specific clicked Calendar Date
+  const openNewBookingForDate = (dateStr: string) => {
+    const indianFirst = services.find((s) => s.region === "indian");
+    setFormCouple("");
+    setFormStudio("");
+    setFormPhone("");
+    setFormEmail("");
+    setFormRegion("indian");
+    setFormSlotDate(dateStr);
+    if (indianFirst) {
+      applyPackageSelection(indianFirst.name, "indian", dateStr, formDeliveryMethod);
+    } else {
+      setFormClientDays(5);
+      setFormDeliveryDate(calculateDefaultDeliveryDate(dateStr, 5, formDeliveryMethod));
     }
     setFormAdvancePaid(true);
     setFormAssignedTo("");
@@ -809,7 +864,7 @@ export default function RseOsPage() {
       (s) => s.region === formRegion && s.name === formPackage
     );
 
-    addBooking({
+    const created = addBooking({
       source: "manual",
       region: formRegion,
       customerType: "existing",
@@ -839,6 +894,56 @@ export default function RseOsPage() {
       status: formAdvancePaid ? "awaiting_footage" : "new_deposit_pending",
     });
 
+    // Dispatch Zoho confirmation email if client email provided
+    if (formEmail.trim()) {
+      fetch("/api/send-confirmation", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "confirmation",
+          bookingCode: created.code,
+          clientEmail: formEmail.trim(),
+          clientName: created.coupleNames,
+          studioName: created.studioOrClient,
+          phone: created.phone,
+          slotDate: created.slotDate,
+          deliveryDate: created.deliveryDate,
+          clientDays: created.clientDays,
+          packageName: created.packageType,
+          region: created.region,
+          pricing: created.pricing,
+          deliveryMethod: created.deliveryMethod,
+          rawLink: created.rawLink,
+          notes: created.notes,
+        }),
+      }).catch(() => {});
+    }
+
+    // Dispatch Zoho assignment email if editor assigned at creation
+    const assignedStaffObj = formAssignedTo
+      ? staff.find((s) => s.id === formAssignedTo)
+      : undefined;
+    if (assignedStaffObj?.email) {
+      fetch("/api/send-confirmation", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "task_assigned",
+          clientEmail: assignedStaffObj.email,
+          editorEmail: assignedStaffObj.email,
+          editorName: assignedStaffObj.name,
+          bookingCode: created.code,
+          clientName: created.coupleNames,
+          studioName: created.studioOrClient,
+          packageName: created.packageType,
+          slotDate: created.slotDate,
+          deliveryDate: created.deliveryDate,
+          rawLink: created.rawLink,
+          notes: created.notes,
+        }),
+      }).catch(() => {});
+    }
+
     setFormCouple("");
     setFormStudio("");
     setFormPhone("");
@@ -847,8 +952,12 @@ export default function RseOsPage() {
     setFormNotes("");
     setFormAssignedTo("");
     setShowNewBookingModal(false);
-    setSyncNotice("✓ નવો સ્લોટ ઉમેરાયો અને ક્લાયન્ટ ડિરેક્ટરી સિંક થઈ!");
-    setTimeout(() => setSyncNotice(null), 3000);
+    setSyncNotice(
+      assignedStaffObj?.email
+        ? `✓ સ્લોટ સેવ થયો અને ${assignedStaffObj.name.split(" ")[0]} ને ઈમેઈલ મોકલાયો!`
+        : "✓ નવો સ્લોટ ઉમેરાયો અને ક્લાયન્ટ ડિરેક્ટરી સિંક થઈ!"
+    );
+    setTimeout(() => setSyncNotice(null), 3500);
     setTimeout(() => setIsSubmittingBooking(false), 500);
   };
 
@@ -1206,6 +1315,7 @@ export default function RseOsPage() {
   const effectiveAdminTab: typeof adminTab = (() => {
     if (adminTab === "kanban") return "kanban";
     if (adminTab === "calendar" && currentPerms.canViewAllBookings) return "calendar";
+    if (adminTab === "ai_advisor" && currentPerms.canViewAllBookings) return "ai_advisor";
     if (adminTab === "invoices" && currentPerms.canViewPricingAndInvoices) return "invoices";
     if (adminTab === "clients" && currentPerms.canViewClientsDirectory) return "clients";
     if (adminTab === "staff" && currentPerms.canManageStaffAndSalary) return "staff";
@@ -1224,16 +1334,20 @@ export default function RseOsPage() {
       subtitle: "8-સ્ટેજ લાઇવ એડિટિંગ પાઇપલાઇન",
     },
     calendar: {
-      title: "તમામ બુકિંગ્સ અને સ્લોટ્સ",
-      subtitle: "તારીખ મુજબ શિડ્યુલ અને રજિસ્ટર",
+      title: "કેલેન્ડર અને તમામ સ્લોટ્સ",
+      subtitle: "તારીખ મુજબ કામનું આયોજન અને ખાલી સ્લોટ ક્ષમતા",
+    },
+    ai_advisor: {
+      title: "AI સ્ટુડિયો સલાહકાર & વર્કલોડ",
+      subtitle: "કયો એડિટર ક્યારે ફ્રી થશે, કોને કામ આપવું અને બિઝનેસ ગ્રોથ",
     },
     invoices: {
       title: "ઇન્વોઇસ અને બિલિંગ",
       subtitle: "ક્લાયન્ટ બિલ, એડવાન્સ અને બાકી હિસાબ",
     },
     clients: {
-      title: "ક્લાયન્ટ્સ ડિરેક્ટરી",
-      subtitle: "સ્ટુડિયો પ્રોફાઇલ, કુલ સ્લોટ અને ખાતાવહી",
+      title: "ક્લાયન્ટ્સ ડિરેક્ટરી અને ખાતાવહી",
+      subtitle: "સ્ટુડિયો પ્રોફાઇલ, કુલ સ્લોટ અને લેજર હિસાબ",
     },
     staff: {
       title: "એડિટર્સ અને ટીમ",
@@ -1245,7 +1359,7 @@ export default function RseOsPage() {
     },
     settings: {
       title: "સેટિંગ્સ અને ક્લાઉડ સિંક",
-      subtitle: "MongoDB, પેકેજ ભાવ અને રજા કેલેન્ડર",
+      subtitle: "MongoDB, પેકેજ યુનિટ રેટ અને રજા કેલેન્ડર",
     },
     my_desk: {
       title: "મારી રજા અને પગાર",
@@ -1333,20 +1447,46 @@ export default function RseOsPage() {
                   </button>
 
                   {currentPerms.canViewAllBookings && (
-                    <button
-                      type="button"
-                      onClick={() => setAdminTab("calendar")}
-                      className={`w-full px-2.5 py-2 rounded-xl flex items-center justify-between transition-colors cursor-pointer ${
-                        effectiveAdminTab === "calendar"
-                          ? "bg-[#6B2E4C] text-white font-bold shadow-xs"
-                          : "text-[#3A3A3C] hover:bg-black/[0.04] font-medium"
-                      }`}
-                    >
-                      <span className="flex items-center space-x-2.5">
-                        <Calendar className="h-4 w-4 shrink-0" />
-                        <span>તમામ બુકિંગ્સ</span>
-                      </span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setAdminTab("calendar")}
+                        className={`w-full px-2.5 py-2 rounded-xl flex items-center justify-between transition-colors cursor-pointer ${
+                          effectiveAdminTab === "calendar"
+                            ? "bg-[#6B2E4C] text-white font-bold shadow-xs"
+                            : "text-[#3A3A3C] hover:bg-black/[0.04] font-medium"
+                        }`}
+                      >
+                        <span className="flex items-center space-x-2.5">
+                          <Calendar className="h-4 w-4 shrink-0" />
+                          <span>કેલેન્ડર & સ્લોટ્સ</span>
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setAdminTab("ai_advisor")}
+                        className={`w-full px-2.5 py-2 rounded-xl flex items-center justify-between transition-colors cursor-pointer ${
+                          effectiveAdminTab === "ai_advisor"
+                            ? "bg-[#6B2E4C] text-white font-bold shadow-xs"
+                            : "text-[#3A3A3C] hover:bg-black/[0.04] font-medium"
+                        }`}
+                      >
+                        <span className="flex items-center space-x-2.5">
+                          <Sparkles className="h-4 w-4 shrink-0" />
+                          <span>AI સલાહકાર</span>
+                        </span>
+                        <span
+                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md ${
+                            effectiveAdminTab === "ai_advisor"
+                              ? "bg-white/20 text-white"
+                              : "bg-[#6B2E4C]/10 text-[#6B2E4C]"
+                          }`}
+                        >
+                          LIVE
+                        </span>
+                      </button>
+                    </>
                   )}
                 </div>
 
@@ -1815,12 +1955,37 @@ export default function RseOsPage() {
                               </button>
                             );
                           })}
+
+                        {/* Horizontal Kanban Scroll Stepper Controls */}
+                        <div className="hidden md:flex items-center space-x-1 pl-2 ml-1 border-l border-[#E4E1DA]">
+                          <button
+                            type="button"
+                            aria-label="ડાબી બાજુ સ્ક્રોલ"
+                            onClick={() => kanbanScrollRef.current?.scrollBy({ left: -320, behavior: "smooth" })}
+                            className="p-1 rounded-lg border border-[#E4E1DA] bg-white hover:bg-[#FAF9F6] text-[#3A3A3C] cursor-pointer"
+                            title="પાછળ સ્ટેજ જુઓ"
+                          >
+                            <ChevronLeft className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="જમણી બાજુ સ્ક્રોલ"
+                            onClick={() => kanbanScrollRef.current?.scrollBy({ left: 320, behavior: "smooth" })}
+                            className="p-1 rounded-lg border border-[#E4E1DA] bg-white hover:bg-[#FAF9F6] text-[#3A3A3C] cursor-pointer"
+                            title="આગળના સ્ટેજ જુઓ"
+                          >
+                            <ChevronRight className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
                     )}
                   </div>
 
-              {/* 8-Stage Horizontal Scrollable Kanban Columns with Native HTML5 Drag & Drop */}
-              <div className="flex space-x-3.5 overflow-x-auto pb-4 select-text">
+              {/* 8-Stage Horizontal + Independent Vertical Scrollable Kanban Columns */}
+              <div
+                ref={kanbanScrollRef}
+                className="flex space-x-3.5 overflow-x-auto pb-4 scroll-smooth select-text"
+              >
                 {STAGES.map((stage) => {
                   // Strictly sort cards in each column chronologically by slotDate ascending
                   const stageItems = filteredBookings
@@ -1853,14 +2018,14 @@ export default function RseOsPage() {
                         setDragOverStageId(null);
                         setDraggedBookingId(null);
                       }}
-                      className={`rounded-2xl border transition-all duration-150 p-3 space-y-2.5 min-w-[290px] max-w-[290px] min-h-[600px] flex flex-col shrink-0 ${
+                      className={`rounded-2xl border transition-all duration-150 p-3 space-y-2.5 min-w-[290px] max-w-[290px] h-[calc(100vh-250px)] min-h-[420px] flex flex-col shrink-0 ${
                         isColumnActiveTarget
                           ? "bg-[#6B2E4C]/10 border-2 border-dashed border-[#6B2E4C] shadow-lg scale-[1.01]"
                           : "bg-[#EFEFEA]/80 border-[#E5E5EA]"
                       }`}
                     >
                       {/* Column Header */}
-                      <div className="flex items-center justify-between px-1 pb-1.5 border-b border-[#E5E5EA]">
+                      <div className="flex items-center justify-between px-1 pb-1.5 border-b border-[#E5E5EA] shrink-0">
                         <div>
                           <span className="text-xs font-bold text-[#1C1C1E] block leading-tight">
                             {stage.stepNum}. {stage.label}
@@ -1874,13 +2039,13 @@ export default function RseOsPage() {
 
                       {/* Drop Target Indicator when dragging */}
                       {isColumnActiveTarget && (
-                        <div className="p-3 rounded-xl border-2 border-dashed border-[#6B2E4C] bg-white text-center text-xs font-bold text-[#6B2E4C] animate-pulse">
+                        <div className="p-3 rounded-xl border-2 border-dashed border-[#6B2E4C] bg-white text-center text-xs font-bold text-[#6B2E4C] animate-pulse shrink-0">
                           📥 અહીં મૂકો (Drop to move)
                         </div>
                       )}
 
-                      {/* Cards Container */}
-                      <div className="space-y-2.5 flex-1">
+                      {/* Independently Scrollable Cards Container */}
+                      <div className="space-y-2.5 flex-1 overflow-y-auto pr-1">
                         {stageItems.length === 0 ? (
                           <div className="h-28 rounded-xl border border-dashed border-[#D1D1D6] flex items-center justify-center text-2xs text-[#8E8E93]">
                             કોઈ પ્રોજેક્ટ નથી (ડ્રેગ કરીને અહીં મૂકી શકો છો)
@@ -2125,31 +2290,71 @@ export default function RseOsPage() {
             </div>
           )}
 
-          {/* ── TAB 2: COMPLETE BOOKINGS & SLOTS REGISTER ── */}
+          {/* ── TAB 2: VISUAL CALENDAR VIEW & COMPLETE SLOTS REGISTER ── */}
           {effectiveAdminTab === "calendar" && currentPerms.canViewAllBookings && (
-            <div className="space-y-4 animate-fadeIn">
-              {/* Header & Filter Controls */}
-              <div className="apple-glass-card rounded-2xl p-4 sm:p-5 space-y-4">
-                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 border-b border-[#E5E5EA] pb-3">
-                  <div>
-                    <h3 className="text-sm sm:text-base font-bold text-[#1C1C1E] flex items-center space-x-2">
-                      <Calendar className="h-4 w-4 text-[#6B2E4C]" />
-                      <span>તમામ બુકિંગ્સ અને સ્લોટ્સ રજિસ્ટર</span>
-                    </h3>
-                    <p className="text-xs text-[#8E8E93]">
-                      લાઈવ વેબસાઇટ અને સ્ટુડિયોમાંથી બુક થયેલા તમામ કામનું લિસ્ટ • સ્લોટ તારીખ મુજબ
-                    </p>
-                  </div>
-                  {currentPerms.canCreateBooking && (
-                    <button
-                      onClick={openNewBookingModal}
-                      className="px-3.5 py-1.5 rounded-xl bg-[#6B2E4C] text-white text-xs font-bold hover:bg-[#58243E] transition flex items-center space-x-1.5 shadow-sm"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      <span>+ નવું બુકિંગ ઉમેરો</span>
-                    </button>
-                  )}
+            <div className="space-y-4">
+              {/* Sub-View Switcher: Monthly Calendar vs Register List */}
+              <div className="bg-white rounded-2xl border border-[#E4E1DA] p-3 sm:px-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="bg-[#EFECE6] p-0.5 rounded-xl flex items-center text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setCalendarSubView("month")}
+                    className={`px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                      calendarSubView === "month"
+                        ? "bg-white font-bold text-[#1C1C1E] shadow-2xs"
+                        : "text-[#6E6E73] hover:text-[#1C1C1E]"
+                    }`}
+                  >
+                    📅 માસિક કેલેન્ડર વ્યૂ
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCalendarSubView("list")}
+                    className={`px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                      calendarSubView === "list"
+                        ? "bg-white font-bold text-[#1C1C1E] shadow-2xs"
+                        : "text-[#6E6E73] hover:text-[#1C1C1E]"
+                    }`}
+                  >
+                    📋 સ્લોટ્સ રજિસ્ટર ({bookings.length})
+                  </button>
                 </div>
+
+                {currentPerms.canCreateBooking && (
+                  <button
+                    type="button"
+                    onClick={openNewBookingModal}
+                    className="px-3.5 py-1.5 rounded-xl bg-[#6B2E4C] text-white text-xs font-bold hover:bg-[#58243E] transition-colors flex items-center space-x-1.5 cursor-pointer"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>+ નવું બુકિંગ ઉમેરો</span>
+                  </button>
+                )}
+              </div>
+
+              {calendarSubView === "month" ? (
+                <MonthlyCalendarView
+                  bookings={bookings}
+                  staff={staff}
+                  holidays={holidays}
+                  onSelectBooking={(b) => setSelectedBookingForDetails(b)}
+                  onAddBookingForDate={
+                    currentPerms.canCreateBooking ? openNewBookingForDate : undefined
+                  }
+                />
+              ) : (
+                <div className="apple-glass-card rounded-2xl p-4 sm:p-5 space-y-4">
+                  <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 border-b border-[#E5E5EA] pb-3">
+                    <div>
+                      <h3 className="text-sm sm:text-base font-bold text-[#1C1C1E] flex items-center space-x-2">
+                        <Calendar className="h-4 w-4 text-[#6B2E4C]" />
+                        <span>તમામ બુકિંગ્સ અને સ્લોટ્સ રજિસ્ટર</span>
+                      </h3>
+                      <p className="text-xs text-[#8E8E93]">
+                        લાઈવ વેબસાઇટ અને સ્ટુડિયોમાંથી બુક થયેલા તમામ કામનું લિસ્ટ • સ્લોટ તારીખ મુજબ
+                      </p>
+                    </div>
+                  </div>
 
                 {/* Filters & Search Row */}
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
@@ -2403,7 +2608,27 @@ export default function RseOsPage() {
                   </table>
                 </div>
               </div>
+              )}
             </div>
+          )}
+
+          {/* ── TAB: AI STUDIO ADVISOR & SMART WORKLOAD ── */}
+          {effectiveAdminTab === "ai_advisor" && currentPerms.canViewAllBookings && (
+            <AiAdvisorPanel
+              bookings={bookings}
+              staff={staff}
+              clients={clients}
+              holidays={holidays}
+              onAssignBooking={(bookingId, staffId) => {
+                assignBooking(bookingId, staffId);
+                const ed = staff.find((s) => s.id === staffId);
+                setSyncNotice(
+                  `✨ સ્લોટ ${ed ? ed.name.split(" ")[0] : "એડિટર"} ને સોંપાયો & ઈમેઈલ મોકલાયો!`
+                );
+                setTimeout(() => setSyncNotice(null), 3500);
+              }}
+              onOpenBooking={(b) => setSelectedBookingForDetails(b)}
+            />
           )}
 
           {/* ── TAB: INVOICES & BILLING ARCHIVE (વર્ષો સુધી સુરક્ષિત ક્લાઉડ આર્કાઇવ) ── */}
@@ -3045,14 +3270,22 @@ export default function RseOsPage() {
                           </div>
 
                           <div className="space-y-2 pt-2 border-t border-[#E4E1DA]">
-                            <div className="grid grid-cols-2 gap-2">
+                            <div className="grid grid-cols-3 gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setSelectedClientForLedger(c)}
+                                className="px-2 py-1.5 rounded-xl bg-[#F3F1EC] text-[#1C1C1E] text-[11px] font-bold hover:bg-[#6B2E4C]/10 hover:text-[#6B2E4C] transition-colors flex items-center justify-center space-x-1 cursor-pointer"
+                              >
+                                <FileText className="h-3 w-3" />
+                                <span>ખાતાવહી</span>
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => openNewBookingForClient(c)}
-                                className="px-2.5 py-1.5 rounded-xl bg-[#6B2E4C] text-white text-[11px] font-bold hover:bg-[#58243E] transition-colors flex items-center justify-center space-x-1 cursor-pointer"
+                                className="px-2 py-1.5 rounded-xl bg-[#6B2E4C] text-white text-[11px] font-bold hover:bg-[#58243E] transition-colors flex items-center justify-center space-x-1 cursor-pointer"
                               >
                                 <Plus className="h-3 w-3" />
-                                <span>બીજો સ્લોટ</span>
+                                <span>નવો સ્લોટ</span>
                               </button>
                               <button
                                 type="button"
@@ -3062,11 +3295,12 @@ export default function RseOsPage() {
                                       ? c.studioName
                                       : c.phone || c.contactPerson
                                   );
+                                  setCalendarSubView("list");
                                   setAdminTab("calendar");
                                 }}
-                                className="px-2.5 py-1.5 rounded-xl border border-[#D1D1D6] bg-white text-[#1C1C1E] text-[11px] font-semibold hover:bg-[#FAF9F6] transition-colors cursor-pointer"
+                                className="px-2 py-1.5 rounded-xl border border-[#D1D1D6] bg-white text-[#1C1C1E] text-[11px] font-semibold hover:bg-[#FAF9F6] transition-colors cursor-pointer"
                               >
-                                સ્લોટ્સ જુઓ ({c.totalBookings})
+                                સ્લોટ ({c.totalBookings})
                               </button>
                             </div>
 
@@ -3285,7 +3519,16 @@ export default function RseOsPage() {
                       <div>
                         <p className="font-bold text-[#1C1C1E]">{srv.name}</p>
                         <p className="text-2xs text-[#8E8E93]">
-                          એડિટર: {srv.editorDays} દિવસ • ડિલિવરી: {srv.clientDays} દિવસ
+                          એડિટર: {srv.editorDays} દિવસ • ડિલિવરી: {srv.clientDays} દિવસ •{" "}
+                          <span className="font-semibold text-[#6B2E4C]">
+                            {srv.pricingType === "per_minute"
+                              ? "પ્રતિ મિનિટ રેટ"
+                              : srv.pricingType === "per_hour"
+                              ? "પ્રતિ કલાક રેટ"
+                              : srv.category === "reel"
+                              ? "પ્રતિ રીલ રેટ"
+                              : "ફિક્સ / યુનિટ"}
+                          </span>
                         </p>
                       </div>
 
@@ -4010,6 +4253,47 @@ export default function RseOsPage() {
                         </option>
                       ))}
                   </select>
+                </div>
+              </div>
+
+              {/* Row 3B: Per-Minute / Per-Unit Rate Calculator */}
+              <div className="grid grid-cols-2 gap-2.5 bg-[#FAF9F6] p-2.5 rounded-2xl border border-[#E4E1DA]">
+                <div>
+                  <label className="block text-[10px] font-bold text-[#6E6E73] uppercase mb-1">
+                    જથ્થો / સમય ({formUnitLabel})
+                  </label>
+                  <input
+                    type="number"
+                    min={0.5}
+                    step={0.5}
+                    value={formUnits}
+                    onChange={(e) => {
+                      const nextUnits = Math.max(0, Number(e.target.value) || 0);
+                      setFormUnits(nextUnits);
+                      const nextTotal = Math.round(nextUnits * (formUnitRate || 0));
+                      setFormPrice(nextTotal);
+                      setFormAdvanceAmount(Math.round(nextTotal / 2));
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-xl border border-[#D1D1D6] bg-white text-xs font-mono font-bold text-[#1C1C1E] focus:outline-none focus:border-[#6B2E4C]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-[#6E6E73] uppercase mb-1">
+                    ૧ {formUnitLabel} નો રેટ ({formRegion === "foreign" ? "$" : "₹"})
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={formUnitRate}
+                    onChange={(e) => {
+                      const nextRate = Math.max(0, Number(e.target.value) || 0);
+                      setFormUnitRate(nextRate);
+                      const nextTotal = Math.round((formUnits || 1) * nextRate);
+                      setFormPrice(nextTotal);
+                      setFormAdvanceAmount(Math.round(nextTotal / 2));
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-xl border border-[#D1D1D6] bg-white text-xs font-mono font-bold text-[#6B2E4C] focus:outline-none focus:border-[#6B2E4C]"
+                  />
                 </div>
               </div>
 
@@ -6559,6 +6843,21 @@ export default function RseOsPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* MODAL: CLIENT ACCOUNT LEDGER (ખાતાવહી) */}
+      {selectedClientForLedger && (
+        <ClientLedgerModal
+          client={selectedClientForLedger}
+          bookings={bookings}
+          onClose={() => setSelectedClientForLedger(null)}
+          onRecordPayment={(bookingId, amt, payType, mode, note) => {
+            recordBookingPayment(bookingId, amt, payType, mode, note);
+            setSyncNotice(`✓ ₹${amt.toLocaleString("en-IN")} પેમેન્ટ ખાતાવહીમાં જમા થયું!`);
+            setTimeout(() => setSyncNotice(null), 3500);
+          }}
+          onAddRepeatSlot={openNewBookingForClient}
+        />
       )}
 
       {/* MODAL: NATIVE APPLE CONFIRMATION DIALOG */}

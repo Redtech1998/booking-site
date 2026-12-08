@@ -69,6 +69,13 @@ interface AppState {
   deleteBooking: (id: string) => void;
   updateBookingStatus: (id: string, status: BookingStatus) => void;
   assignBooking: (id: string, staffId: string) => void;
+  recordBookingPayment: (
+    bookingId: string,
+    amountPaidNow: number,
+    paymentType: "advance" | "final" | "partial",
+    mode?: string,
+    note?: string
+  ) => void;
   updateFrameIo: (id: string, frameIoLink: string) => void;
   rescheduleBooking: (id: string, newSlotDate: string, reason: string) => Booking;
   sendFootageReminder: (id: string, channel: "whatsapp" | "email") => string;
@@ -133,13 +140,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // Hydrate from localStorage once on mount, then sync with server API
   useEffect(() => {
     try {
-      const uid = localStorage.getItem("rse_user_id");
-      if (uid) {
-        setCurrentUserId(uid);
+      // Session-only login persistence: survives Cmd+R reload all day,
+      // auto-logs out when browser closes or Mac shuts down in the evening
+      const sid = sessionStorage.getItem("rse_session_user_id");
+      if (sid) {
+        setCurrentUserId(sid);
       } else {
         setCurrentUserId(null);
       }
-      // Clean legacy auto-login cache key so devices enforce proper login
+      localStorage.removeItem("rse_user_id");
       localStorage.removeItem("rse_user");
 
       const st = localStorage.getItem("rse_staff_v2");
@@ -303,12 +312,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  // Persist locally as fallback cache
+  // Persist locally as fallback cache (Auth stays strictly in sessionStorage for auto-logout on quit/shutdown)
   useEffect(() => {
     if (!hydrated) return;
     try {
-      if (currentUserId) localStorage.setItem("rse_user_id", currentUserId);
-      else localStorage.removeItem("rse_user_id");
+      if (currentUserId) sessionStorage.setItem("rse_session_user_id", currentUserId);
+      else sessionStorage.removeItem("rse_session_user_id");
+      localStorage.removeItem("rse_user_id");
 
       localStorage.setItem("rse_staff_v2", JSON.stringify(staff));
       localStorage.setItem("rse_attendance_v2", JSON.stringify(attendance));
@@ -805,21 +815,110 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
-  // Assign Booking to Editor
-  const assignBooking = useCallback((id: string, staffId: string) => {
-    setBookings((prev) => {
-      const updated = prev.map((b) => (b.id === id ? { ...b, assignedTo: staffId } : b));
-      const currentTarget = updated.find((b) => b.id === id);
-      if (currentTarget && typeof window !== "undefined") {
-        fetch("/api/bookings", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(currentTarget),
-        }).catch(() => {});
-      }
-      return updated;
-    });
-  }, []);
+  // Assign Booking to Editor (also triggers automatic Zoho assignment email)
+  const assignBooking = useCallback(
+    (id: string, staffId: string) => {
+      setBookings((prev) => {
+        const updated = prev.map((b) => (b.id === id ? { ...b, assignedTo: staffId } : b));
+        const currentTarget = updated.find((b) => b.id === id);
+        if (currentTarget && typeof window !== "undefined") {
+          fetch("/api/bookings", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(currentTarget),
+          }).catch(() => {});
+
+          const assignee = staff.find((s) => s.id === staffId);
+          if (assignee?.email) {
+            fetch("/api/send-confirmation", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                type: "task_assigned",
+                clientEmail: assignee.email,
+                editorEmail: assignee.email,
+                editorName: assignee.name,
+                bookingCode: currentTarget.code,
+                clientName: currentTarget.coupleNames,
+                studioName: currentTarget.studioOrClient,
+                packageName: currentTarget.packageType,
+                slotDate: currentTarget.slotDate,
+                deliveryDate: currentTarget.deliveryDate,
+                rawLink: currentTarget.rawLink,
+                notes: currentTarget.notes,
+              }),
+            }).catch(() => {});
+          }
+        }
+        return updated;
+      });
+    },
+    [staff]
+  );
+
+  // Record Payment inside Client Account Ledger & sync booking + client balances
+  const recordBookingPayment = useCallback(
+    (
+      bookingId: string,
+      amountPaidNow: number,
+      paymentType: "advance" | "final" | "partial",
+      mode: string = "UPI",
+      note?: string
+    ) => {
+      if (!amountPaidNow || amountPaidNow <= 0) return;
+      setBookings((prev) => {
+        const updatedBookings = prev.map((b) => {
+          if (b.id !== bookingId) return b;
+          const total = Number(b.pricing?.totalAmount || 0);
+          const curAdv = b.pricing?.advancePaid ? Number(b.pricing?.advanceAmount || 0) : 0;
+          const curFin = b.pricing?.finalPaid ? Number(b.pricing?.finalAmount || 0) : 0;
+          const totalPaidAlready = curAdv + curFin;
+          const newTotalPaid = Math.min(total || totalPaidAlready + amountPaidNow, totalPaidAlready + amountPaidNow);
+
+          const nextAdvance =
+            paymentType === "advance"
+              ? Math.max(curAdv, amountPaidNow)
+              : curAdv > 0
+              ? curAdv
+              : Math.min(newTotalPaid, Number(b.pricing?.advanceAmount || Math.round(total / 2)));
+          const nextFinalAmount = Math.max(0, (total || newTotalPaid) - nextAdvance);
+          const remainingAfter = Math.max(0, (total || newTotalPaid) - newTotalPaid);
+          const nextFinalPaid = remainingAfter === 0 && newTotalPaid > nextAdvance;
+
+          const stamp = new Date().toLocaleDateString("en-IN");
+          const logLine = `[જમા ${stamp} • ${mode} • ₹${amountPaidNow.toLocaleString("en-IN")}${
+            note ? ` (${note})` : ""
+          }]`;
+
+          const updatedB: Booking = {
+            ...b,
+            notes: b.notes ? `${b.notes}\n${logLine}` : logLine,
+            pricing: {
+              ...(b.pricing || { currency: b.region === "foreign" ? "USD" : "INR" }),
+              totalAmount: total || newTotalPaid,
+              advanceAmount: nextAdvance,
+              finalAmount: nextFinalAmount,
+              advancePaid: nextAdvance > 0 || b.pricing?.advancePaid,
+              finalPaid: nextFinalPaid || (remainingAfter === 0 && total > 0),
+            },
+          };
+
+          if (typeof window !== "undefined") {
+            fetch("/api/bookings", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(updatedB),
+            }).catch(() => {});
+          }
+          return updatedB;
+        });
+
+        setClients((prevClients) => reconcileClientsFromBookings(updatedBookings, prevClients));
+        return updatedBookings;
+      });
+    },
+    []
+  );
 
   // Update Frame.io link
   const updateFrameIo = useCallback((id: string, frameIoLink: string) => {
@@ -1093,6 +1192,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         deleteBooking,
         updateBookingStatus,
         assignBooking,
+        recordBookingPayment,
         updateFrameIo,
         rescheduleBooking,
         sendFootageReminder,
