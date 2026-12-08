@@ -448,13 +448,22 @@ export default function RseOsPage() {
   const [formAdvanceAmount, setFormAdvanceAmount] = useState<number>(1000);
   const [formAdvancePaid, setFormAdvancePaid] = useState<boolean>(true);
 
-  // Helper: Calculate forward delivery date (Slot + 5 days)
-  const calculateDefaultDeliveryDate = (dateStr: string) => {
+  // Extra quick Indian event templates not in master booking packages
+  const INDIAN_QUICK_PACKAGES: { name: string; price: number; editorDays: number; clientDays: number }[] = [
+    { name: "Birthday Highlight (બર્થડે હાઇલાઇટ)", price: 4500, editorDays: 2, clientDays: 5 },
+    { name: "Event Highlight (કોઈપણ ઇવેન્ટ હાઇલાઇટ)", price: 5000, editorDays: 2, clientDays: 5 },
+    { name: "Pre-Wedding Film (પ્રી-વેડિંગ ફિલ્મ)", price: 7500, editorDays: 3, clientDays: 5 },
+    { name: "Engagement / Ring Ceremony (સગાઈ સેરેમની)", price: 5000, editorDays: 2, clientDays: 5 },
+    { name: "Baby Shower / Shrimant (શ્રીમંત / બેબી શાવર)", price: 4500, editorDays: 2, clientDays: 5 },
+  ];
+
+  // Helper: Calculate forward delivery date (Slot + N days, default 5)
+  const calculateDefaultDeliveryDate = (dateStr: string, days = 5) => {
     try {
       const parts = dateStr.split("-");
       if (parts.length === 3) {
         const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
-        d.setDate(d.getDate() + 5);
+        d.setDate(d.getDate() + Math.max(1, Math.round(days)));
         const y = d.getFullYear();
         const m = String(d.getMonth() + 1).padStart(2, "0");
         const day = String(d.getDate()).padStart(2, "0");
@@ -464,6 +473,59 @@ export default function RseOsPage() {
     return dateStr;
   };
 
+  // Services filtered automatically for the currently selected Region (Indian vs Foreign)
+  const activeRegionServices = services.filter((s) => s.region === formRegion);
+
+  // Apply package defaults (price, 50% advance, delivery days)
+  const applyPackageSelection = (
+    pkgName: string,
+    targetRegion: "indian" | "foreign",
+    slotDateStr: string
+  ) => {
+    setFormPackage(pkgName);
+    const matchedMaster = services.find((s) => s.region === targetRegion && s.name === pkgName);
+    if (matchedMaster) {
+      const price =
+        targetRegion === "indian"
+          ? matchedMaster.basePriceINR || 0
+          : Math.round((matchedMaster.basePriceINR || 0) / 85); // Suggested USD reference for foreign
+      setFormPrice(price);
+      setFormAdvanceAmount(Math.round(price / 2));
+      setFormDeliveryDate(calculateDefaultDeliveryDate(slotDateStr, matchedMaster.clientDays || 5));
+      return;
+    }
+    const quickEv =
+      targetRegion === "indian"
+        ? INDIAN_QUICK_PACKAGES.find((q) => q.name === pkgName)
+        : undefined;
+    if (quickEv) {
+      setFormPrice(quickEv.price);
+      setFormAdvanceAmount(Math.round(quickEv.price / 2));
+      setFormDeliveryDate(calculateDefaultDeliveryDate(slotDateStr, quickEv.clientDays));
+      return;
+    }
+    const fallbackPrice = targetRegion === "foreign" ? 300 : 5000;
+    setFormPrice(fallbackPrice);
+    setFormAdvanceAmount(Math.round(fallbackPrice / 2));
+    setFormDeliveryDate(calculateDefaultDeliveryDate(slotDateStr, 5));
+  };
+
+  // Switch Region (Indian <-> Foreign) and immediately load that region's services
+  const handleRegionChange = (nextRegion: "indian" | "foreign") => {
+    setFormRegion(nextRegion);
+    const nextList = services.filter((s) => s.region === nextRegion);
+    // Prefer first paid service for Foreign (skip Free Trial as default unless needed), else first item
+    const preferred =
+      nextRegion === "foreign"
+        ? nextList.find((s) => !s.isFreeDemo) || nextList[0]
+        : nextList[0];
+    if (preferred) {
+      applyPackageSelection(preferred.name, nextRegion, formSlotDate);
+    } else {
+      applyPackageSelection("Other / Custom Project (અન્ય પ્રોજેક્ટ)", nextRegion, formSlotDate);
+    }
+  };
+
   // Helper: Open Quick Booking modal with current date & auto-calculated delivery
   const openNewBookingModal = () => {
     const now = new Date();
@@ -471,7 +533,7 @@ export default function RseOsPage() {
     const m = String(now.getMonth() + 1).padStart(2, "0");
     const d = String(now.getDate()).padStart(2, "0");
     const todayStr = `${y}-${m}-${d}`;
-    const delStr = calculateDefaultDeliveryDate(todayStr);
+    const indianFirst = services.find((s) => s.region === "indian");
 
     setFormCouple("");
     setFormStudio("");
@@ -479,10 +541,14 @@ export default function RseOsPage() {
     setFormEmail("");
     setFormRegion("indian");
     setFormSlotDate(todayStr);
-    setFormDeliveryDate(delStr);
-    setFormPackage("Birthday Highlight (બર્થડે હાઇલાઇટ)");
-    setFormPrice(4500);
-    setFormAdvanceAmount(1000);
+    if (indianFirst) {
+      applyPackageSelection(indianFirst.name, "indian", todayStr);
+    } else {
+      setFormDeliveryDate(calculateDefaultDeliveryDate(todayStr, 5));
+      setFormPackage("Birthday Highlight (બર્થડે હાઇલાઇટ)");
+      setFormPrice(4500);
+      setFormAdvanceAmount(2250);
+    }
     setFormAdvancePaid(true);
     setFormAssignedTo("");
     setFormRawLink("");
@@ -494,7 +560,8 @@ export default function RseOsPage() {
   const handleFormSlotDateChange = (newDate: string) => {
     setFormSlotDate(newDate);
     if (newDate) {
-      setFormDeliveryDate(calculateDefaultDeliveryDate(newDate));
+      const matched = services.find((s) => s.region === formRegion && s.name === formPackage);
+      setFormDeliveryDate(calculateDefaultDeliveryDate(newDate, matched?.clientDays || 5));
     }
   };
 
@@ -676,6 +743,9 @@ export default function RseOsPage() {
     const totalAmt = Number(formPrice) || 0;
     const advance = Number(formAdvanceAmount) || Math.round(totalAmt / 2);
     const finalAmt = Math.max(0, totalAmt - advance);
+    const matchedService = services.find(
+      (s) => s.region === formRegion && s.name === formPackage
+    );
 
     addBooking({
       source: "manual",
@@ -688,10 +758,10 @@ export default function RseOsPage() {
       eventDate: formSlotDate,
       slotDate: formSlotDate,
       deliveryDate: formDeliveryDate,
-      serviceId: "manual_custom",
+      serviceId: matchedService?.id || "manual_custom",
       packageType: formPackage,
-      editorDays: 3,
-      clientDays: 5,
+      editorDays: matchedService?.editorDays || 3,
+      clientDays: matchedService?.clientDays || 5,
       deliveryMethod: formDeliveryMethod,
       rawLink: formRawLink.trim() || "https://drive.google.com/sample",
       notes: formNotes.trim(),
@@ -3487,8 +3557,8 @@ export default function RseOsPage() {
                   </label>
                   <select
                     value={formRegion}
-                    onChange={(e) => setFormRegion(e.target.value as any)}
-                    className="w-full px-3 py-2 rounded-xl border border-[#D1D1D6] bg-white text-xs focus:outline-none focus:ring-1 focus:ring-[#6B2E4C]"
+                    onChange={(e) => handleRegionChange(e.target.value as "indian" | "foreign")}
+                    className="w-full px-3 py-2 rounded-xl border border-[#D1D1D6] bg-white text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-[#6B2E4C]"
                   >
                     <option value="indian">🇮🇳 Indian Client (INR ₹)</option>
                     <option value="foreign">🌍 Foreign Client (USD $)</option>
@@ -3500,47 +3570,53 @@ export default function RseOsPage() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
                   <label className="block text-2xs font-bold text-[#8E8E93] uppercase mb-1">
-                    કામનો પ્રકાર / પેકેજ (Service & Deliverable) *
+                    કામનો પ્રકાર / પેકેજ ({formRegion === "foreign" ? "Foreign Services" : "Indian Services"}) *
                   </label>
                   <select
                     value={formPackage}
-                    onChange={(e) => {
-                      const pkg = e.target.value;
-                      setFormPackage(pkg);
-                      if (pkg.includes("Birthday")) setFormPrice(4500);
-                      else if (pkg.includes("Event Highlight")) setFormPrice(5000);
-                      else if (pkg.includes("Pre-Wedding")) setFormPrice(7500);
-                      else if (pkg.includes("Engagement") || pkg.includes("સગાઈ")) setFormPrice(5000);
-                      else if (pkg.includes("Baby Shower") || pkg.includes("શ્રીમંત")) setFormPrice(4500);
-                      else if (pkg.includes("Corporate") || pkg.includes("કોર્પોરેટ")) setFormPrice(10000);
-                      else if (pkg.includes("Wedding Short Film")) setFormPrice(16500);
-                      else if (pkg.includes("Wedding Highlight")) setFormPrice(6500);
-                      else if (pkg.includes("Single-Cam")) setFormPrice(1550);
-                      else if (pkg.includes("Multi-Cam")) setFormPrice(1850);
-                      else if (pkg.includes("Vertical Reel")) setFormPrice(1200);
-                      else if (pkg.includes("Insta Cut")) setFormPrice(1851);
-                      else if (pkg.includes("Teaser")) setFormPrice(3500);
-                      else setFormPrice(5000);
-                    }}
+                    onChange={(e) => applyPackageSelection(e.target.value, formRegion, formSlotDate)}
                     className="w-full px-3 py-2 rounded-xl border border-[#D1D1D6] bg-white text-xs font-semibold text-[#1C1C1E] focus:outline-none focus:ring-1 focus:ring-[#6B2E4C]"
                   >
-                    <optgroup label="🎉 ઇવેન્ટ્સ અને સ્પેશિયલ વિડીયો (Events & Highlights)">
-                      <option value="Birthday Highlight (બર્થડે હાઇલાઇટ)">🎂 Birthday Highlight (બર્થડે હાઇલાઇટ)</option>
-                      <option value="Event Highlight (કોઈપણ ઇવેન્ટ હાઇલાઇટ)">🎊 Event Highlight (કોઈપણ ઇવેન્ટ હાઇલાઇટ)</option>
-                      <option value="Pre-Wedding Film (પ્રી-વેડિંગ ફિલ્મ)">💍 Pre-Wedding Film (પ્રી-વેડિંગ ફિલ્મ)</option>
-                      <option value="Engagement / Ring Ceremony (સગાઈ સેરેમની)">✨ Engagement / Ring Ceremony (સગાઈ સેરેમની)</option>
-                      <option value="Baby Shower / Shrimant (શ્રીમંત / બેબી શાવર)">🍼 Baby Shower / Shrimant (શ્રીમંત / બેબી શાવર)</option>
-                      <option value="Corporate Event / Commercial (કોર્પોરેટ ઇવેન્ટ)">🏢 Corporate Event / Commercial (કોર્પોરેટ ઇવેન્ટ)</option>
-                    </optgroup>
-                    <optgroup label="🎬 વેડિંગ ફિલ્મ્સ (Wedding Films)">
-                      <option value="Wedding Highlight (૩ થી ૫ મિનિટ)">🎬 Wedding Highlight (૩ થી ૫ મિનિટ)</option>
-                      <option value="Wedding Short Film (૩૦ થી ૪૦ મિનિટ)">🎞️ Wedding Short Film (૩૦ થી ૪૦ મિનિટ)</option>
-                      <option value="Traditional Wedding Film (Single-Cam)">🎥 Traditional Film (Single-Cam)</option>
-                      <option value="Traditional Wedding Film (Multi-Cam)">🎥 Traditional Film (Multi-Cam)</option>
-                      <option value="Wedding Teaser / Trailer (૬૦ થી ૯૦ સેકન્ડ)">⏱️ Wedding Teaser / Trailer (૬૦-૯૦ સેકન્ડ)</option>
-                      <option value="Vertical Reel / Insta Cut (9:16)">📱 Vertical Reel / Insta Cut (9:16)</option>
-                      <option value="Other / Custom Project (અન્ય પ્રોજેક્ટ)">💡 Custom / Other Project (કસ્ટમ પ્રોજેક્ટ)</option>
-                    </optgroup>
+                    {formRegion === "foreign" ? (
+                      <>
+                        <optgroup label="🌍 Foreign Client Services (International)">
+                          {activeRegionServices.map((srv) => (
+                            <option key={srv.id} value={srv.name}>
+                              {srv.isFreeDemo ? "🎁" : srv.category === "corporate" ? "🏢" : srv.category === "reel" ? "📱" : "🎬"}{" "}
+                              {srv.name} ({srv.clientDays}d)
+                            </option>
+                          ))}
+                        </optgroup>
+                        <optgroup label="💡 કસ્ટમ / અન્ય">
+                          <option value="Other / Custom Project (અન્ય પ્રોજેક્ટ)">
+                            💡 Custom / Other Foreign Project
+                          </option>
+                        </optgroup>
+                      </>
+                    ) : (
+                      <>
+                        <optgroup label="🇮🇳 Indian Studio Master Packages">
+                          {activeRegionServices.map((srv) => (
+                            <option key={srv.id} value={srv.name}>
+                              {srv.category === "reel" ? "📱" : srv.category === "corporate" ? "🏢" : srv.category === "other" ? "📚" : "🎬"}{" "}
+                              {srv.name} {srv.basePriceINR ? `(₹${srv.basePriceINR.toLocaleString("en-IN")})` : ""}
+                            </option>
+                          ))}
+                        </optgroup>
+                        <optgroup label="🎉 સ્પેશિયલ અને ઇવેન્ટ વિડીયો (Quick Events)">
+                          {INDIAN_QUICK_PACKAGES.map((q) => (
+                            <option key={q.name} value={q.name}>
+                              🎊 {q.name} (₹{q.price.toLocaleString("en-IN")})
+                            </option>
+                          ))}
+                        </optgroup>
+                        <optgroup label="💡 કસ્ટમ / અન્ય">
+                          <option value="Other / Custom Project (અન્ય પ્રોજેક્ટ)">
+                            💡 Custom / Other Project (કસ્ટમ પ્રોજેક્ટ)
+                          </option>
+                        </optgroup>
+                      </>
+                    )}
                   </select>
                 </div>
                 <div>
@@ -3596,7 +3672,7 @@ export default function RseOsPage() {
                 </div>
                 <div>
                   <label className="block text-2xs font-bold text-[#8E8E93] uppercase mb-1">
-                    કુલ રકમ (Total INR) *
+                    કુલ રકમ ({formRegion === "foreign" ? "Total USD $" : "Total INR ₹"}) *
                   </label>
                   <input
                     type="number"
@@ -3608,7 +3684,7 @@ export default function RseOsPage() {
                 </div>
                 <div>
                   <label className="block text-2xs font-bold text-[#8E8E93] uppercase mb-1">
-                    જમા એડવાન્સ (INR)
+                    જમા એડવાન્સ ({formRegion === "foreign" ? "USD $" : "INR ₹"})
                   </label>
                   <input
                     type="number"
