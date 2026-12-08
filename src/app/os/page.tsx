@@ -185,6 +185,7 @@ export default function RseOsPage() {
     holidays,
     addHoliday,
     removeHoliday,
+    calculateDeliveryDate,
     findNextAvailableSlot,
     lastSyncedAt,
   } = useApp();
@@ -460,6 +461,7 @@ export default function RseOsPage() {
   const [formPrice, setFormPrice] = useState(4500);
   const [formAdvanceAmount, setFormAdvanceAmount] = useState<number>(1000);
   const [formAdvancePaid, setFormAdvancePaid] = useState<boolean>(true);
+  const [formClientDays, setFormClientDays] = useState<number>(4);
 
   // Extra quick Indian event templates not in master booking packages
   const INDIAN_QUICK_PACKAGES: { name: string; price: number; editorDays: number; clientDays: number }[] = [
@@ -470,31 +472,25 @@ export default function RseOsPage() {
     { name: "Baby Shower / Shrimant (શ્રીમંત / બેબી શાવર)", price: 4500, editorDays: 2, clientDays: 5 },
   ];
 
-  // Helper: Calculate forward delivery date (Slot + N days, default 5)
-  const calculateDefaultDeliveryDate = (dateStr: string, days = 5) => {
-    try {
-      const parts = dateStr.split("-");
-      if (parts.length === 3) {
-        const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
-        d.setDate(d.getDate() + Math.max(1, Math.round(days)));
-        const y = d.getFullYear();
-        const m = String(d.getMonth() + 1).padStart(2, "0");
-        const day = String(d.getDate()).padStart(2, "0");
-        return `${y}-${m}-${day}`;
-      }
-    } catch {}
-    return dateStr;
-  };
+  // Helper: Calculate forward delivery date using working days (skips Sundays, Holidays + online buffer)
+  const calculateDefaultDeliveryDate = (
+    dateStr: string,
+    days = 5,
+    method: "courier" | "online" = formDeliveryMethod,
+    serviceId = "manual_custom"
+  ) => calculateDeliveryDate(serviceId, dateStr, method, Math.max(1, Math.round(days)));
 
   // Services filtered automatically for the currently selected Region (Indian vs Foreign)
   const activeRegionServices = services.filter((s) => s.region === formRegion);
 
-  // Apply package defaults (price, 50% advance, delivery days)
+  // Apply package defaults (price, 50% advance, turnaround days & auto delivery date)
   const applyPackageSelection = (
     pkgName: string,
     targetRegion: "indian" | "foreign",
-    slotDateStr: string
+    slotDateStr: string,
+    deliveryMethodOverride?: "courier" | "online"
   ) => {
+    const activeMethod = deliveryMethodOverride || formDeliveryMethod;
     setFormPackage(pkgName);
     const matchedMaster = services.find((s) => s.region === targetRegion && s.name === pkgName);
     if (matchedMaster) {
@@ -502,9 +498,13 @@ export default function RseOsPage() {
         targetRegion === "indian"
           ? matchedMaster.basePriceINR || 0
           : Math.round((matchedMaster.basePriceINR || 0) / 85); // Suggested USD reference for foreign
+      const days = matchedMaster.clientDays || 5;
       setFormPrice(price);
       setFormAdvanceAmount(Math.round(price / 2));
-      setFormDeliveryDate(calculateDefaultDeliveryDate(slotDateStr, matchedMaster.clientDays || 5));
+      setFormClientDays(days);
+      setFormDeliveryDate(
+        calculateDefaultDeliveryDate(slotDateStr, days, activeMethod, matchedMaster.id)
+      );
       return;
     }
     const quickEv =
@@ -514,13 +514,15 @@ export default function RseOsPage() {
     if (quickEv) {
       setFormPrice(quickEv.price);
       setFormAdvanceAmount(Math.round(quickEv.price / 2));
-      setFormDeliveryDate(calculateDefaultDeliveryDate(slotDateStr, quickEv.clientDays));
+      setFormClientDays(quickEv.clientDays);
+      setFormDeliveryDate(calculateDefaultDeliveryDate(slotDateStr, quickEv.clientDays, activeMethod));
       return;
     }
     const fallbackPrice = targetRegion === "foreign" ? 300 : 5000;
     setFormPrice(fallbackPrice);
     setFormAdvanceAmount(Math.round(fallbackPrice / 2));
-    setFormDeliveryDate(calculateDefaultDeliveryDate(slotDateStr, 5));
+    setFormClientDays(5);
+    setFormDeliveryDate(calculateDefaultDeliveryDate(slotDateStr, 5, activeMethod));
   };
 
   // Switch Region (Indian <-> Foreign) and immediately load that region's services
@@ -555,9 +557,10 @@ export default function RseOsPage() {
     setFormRegion("indian");
     setFormSlotDate(todayStr);
     if (indianFirst) {
-      applyPackageSelection(indianFirst.name, "indian", todayStr);
+      applyPackageSelection(indianFirst.name, "indian", todayStr, formDeliveryMethod);
     } else {
-      setFormDeliveryDate(calculateDefaultDeliveryDate(todayStr, 5));
+      setFormClientDays(5);
+      setFormDeliveryDate(calculateDefaultDeliveryDate(todayStr, 5, formDeliveryMethod));
       setFormPackage("Birthday Highlight (બર્થડે હાઇલાઇટ)");
       setFormPrice(4500);
       setFormAdvanceAmount(2250);
@@ -586,9 +589,10 @@ export default function RseOsPage() {
     setFormRegion(targetRegion);
     setFormSlotDate(todayStr);
     if (firstPkg) {
-      applyPackageSelection(firstPkg.name, targetRegion, todayStr);
+      applyPackageSelection(firstPkg.name, targetRegion, todayStr, formDeliveryMethod);
     } else {
-      setFormDeliveryDate(calculateDefaultDeliveryDate(todayStr, 5));
+      setFormClientDays(5);
+      setFormDeliveryDate(calculateDefaultDeliveryDate(todayStr, 5, formDeliveryMethod));
     }
     setFormAdvancePaid(true);
     setFormAssignedTo("");
@@ -597,12 +601,28 @@ export default function RseOsPage() {
     setShowNewBookingModal(true);
   };
 
-  // Helper: Auto-advance delivery date when slot date is selected
+  // Helper: Auto-advance delivery date when slot date or delivery method changes
   const handleFormSlotDateChange = (newDate: string) => {
     setFormSlotDate(newDate);
     if (newDate) {
       const matched = services.find((s) => s.region === formRegion && s.name === formPackage);
-      setFormDeliveryDate(calculateDefaultDeliveryDate(newDate, matched?.clientDays || 5));
+      const quickEv = INDIAN_QUICK_PACKAGES.find((q) => q.name === formPackage);
+      const days = formClientDays || matched?.clientDays || quickEv?.clientDays || 5;
+      setFormDeliveryDate(
+        calculateDefaultDeliveryDate(newDate, days, formDeliveryMethod, matched?.id || "manual_custom")
+      );
+    }
+  };
+
+  const handleFormDeliveryMethodChange = (nextMethod: "courier" | "online") => {
+    setFormDeliveryMethod(nextMethod);
+    if (formSlotDate) {
+      const matched = services.find((s) => s.region === formRegion && s.name === formPackage);
+      const quickEv = INDIAN_QUICK_PACKAGES.find((q) => q.name === formPackage);
+      const days = formClientDays || matched?.clientDays || quickEv?.clientDays || 5;
+      setFormDeliveryDate(
+        calculateDefaultDeliveryDate(formSlotDate, days, nextMethod, matched?.id || "manual_custom")
+      );
     }
   };
 
@@ -803,7 +823,7 @@ export default function RseOsPage() {
       serviceId: matchedService?.id || "manual_custom",
       packageType: formPackage,
       editorDays: matchedService?.editorDays || 3,
-      clientDays: matchedService?.clientDays || 5,
+      clientDays: formClientDays || matchedService?.clientDays || 5,
       deliveryMethod: formDeliveryMethod,
       rawLink: formRawLink.trim() || "https://drive.google.com/sample",
       notes: formNotes.trim(),
@@ -4008,11 +4028,14 @@ export default function RseOsPage() {
                   />
                 </div>
                 <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-2xs font-bold text-[#8E8E93] uppercase">
+                  <div className="flex items-center justify-between gap-1 mb-1">
+                    <label className="text-2xs font-bold text-[#8E8E93] uppercase whitespace-nowrap">
                       ડિલિવરી તારીખ *
                     </label>
-                    <span className="text-3xs text-[#6B2E4C] font-semibold">(+૫ દિવસ)</span>
+                    <span className="text-[10px] text-[#6B2E4C] font-bold whitespace-nowrap bg-[#6B2E4C]/10 px-1.5 py-0.2 rounded">
+                      +{formClientDays}
+                      {formDeliveryMethod === "online" ? "+1" : ""}d ઑટો
+                    </span>
                   </div>
                   <input
                     type="date"
@@ -4067,7 +4090,9 @@ export default function RseOsPage() {
                   </label>
                   <select
                     value={formDeliveryMethod}
-                    onChange={(e) => setFormDeliveryMethod(e.target.value as any)}
+                    onChange={(e) =>
+                      handleFormDeliveryMethodChange(e.target.value as "courier" | "online")
+                    }
                     className="w-full px-2 py-1.5 rounded-xl border border-[#D1D1D6] bg-white text-xs focus:outline-none focus:ring-1 focus:ring-[#6B2E4C]"
                   >
                     <option value="online">☁️ Google Drive / WeTransfer</option>
@@ -4718,7 +4743,7 @@ export default function RseOsPage() {
                   </div>
                 </div>
 
-                {/* Dates: Slot Date & Delivery Date */}
+                {/* Dates: Slot Date & Auto-Calculated Delivery Date */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
                     <label className="block text-2xs font-bold text-[#8E8E93] uppercase mb-1">
@@ -4728,16 +4753,47 @@ export default function RseOsPage() {
                       type="date"
                       required
                       value={editFormData.slotDate}
-                      onChange={(e) =>
-                        setEditFormData({ ...editFormData, slotDate: e.target.value })
-                      }
+                      onChange={(e) => {
+                        const newSlot = e.target.value;
+                        const autoDelivery = newSlot
+                          ? calculateDeliveryDate(
+                              editFormData.serviceId || "manual_custom",
+                              newSlot,
+                              editFormData.deliveryMethod || "online",
+                              editFormData.clientDays || 5
+                            )
+                          : editFormData.deliveryDate;
+                        setEditFormData({
+                          ...editFormData,
+                          slotDate: newSlot,
+                          deliveryDate: autoDelivery,
+                        });
+                      }}
                       className="w-full px-3 py-2 rounded-xl border border-[#D1D1D6] bg-white text-xs font-bold text-[#1C1C1E] focus:outline-none focus:ring-1 focus:ring-[#6B2E4C]"
                     />
                   </div>
                   <div>
-                    <label className="block text-2xs font-bold text-[#8E8E93] uppercase mb-1">
-                      ડિલિવરી ટાર્ગેટ તારીખ *
-                    </label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-2xs font-bold text-[#8E8E93] uppercase">
+                        ડિલિવરી ટાર્ગેટ તારીખ *
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!editFormData.slotDate) return;
+                          const autoDelivery = calculateDeliveryDate(
+                            editFormData.serviceId || "manual_custom",
+                            editFormData.slotDate,
+                            editFormData.deliveryMethod || "online",
+                            editFormData.clientDays || 5
+                          );
+                          setEditFormData({ ...editFormData, deliveryDate: autoDelivery });
+                        }}
+                        className="text-[10px] font-bold text-[#6B2E4C] hover:underline bg-[#6B2E4C]/10 px-1.5 py-0.2 rounded cursor-pointer"
+                      >
+                        ✨ ઑટો ગણતરી ({editFormData.clientDays || 5}d)
+                      </button>
+                    </div>
                     <input
                       type="date"
                       required

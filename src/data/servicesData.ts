@@ -263,4 +263,10 @@ export const DEFAULT_HOLIDAYS: StudioHoliday[] = [
   { date: "2026-11-09", name: "New Year (Bestu Varas)" },
   { date: "2026-11-10", name: "Bhai Dooj" },
   { date: "2026-12-25", name: "Christmas" },
+  { date: "2027-01-14", name: "Makar Sankranti / Uttarayan 2027" },
+  { date: "2027-01-15", name: "Vasi Uttarayan 2027" },
+  { date: "2027-01-26", name: "Republic Day 2027" },
+  { date: "2027-08-15", name: "Independence Day 2027" },
+  { date: "2027-10-02", name: "Gandhi Jayanti 2027" },
+  { date: "2027-12-25", name: "Christmas 2027" },
 ];
