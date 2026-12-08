@@ -10,7 +10,10 @@ import {
   saveBookingToMongo,
   deleteBookingFromMongo,
   syncLocalBookingsToMongo,
+  fetchClientsFromMongo,
+  saveClientToMongo,
 } from "@/lib/mongodb";
+import { reconcileClientsFromBookings } from "@/lib/clientSync";
 
 const DATA_FILE = path.join(process.cwd(), "src/data/bookings-live.json");
 const TMP_FILE = "/tmp/rse_bookings_live.json";
@@ -240,9 +243,18 @@ export async function POST(req: NextRequest) {
 
     saveBookings(updatedList);
 
-    // Save to MongoDB if available
+    // Save to MongoDB & keep Clients directory reconciled automatically
     if (isMongoConfigured()) {
       saveBookingToMongo(finalBooking).catch(() => {});
+      fetchClientsFromMongo()
+        .then((existingClients) => {
+          const reconciled = reconcileClientsFromBookings(
+            updatedList,
+            existingClients || []
+          );
+          return Promise.allSettled(reconciled.map((c) => saveClientToMongo(c)));
+        })
+        .catch(() => {});
     }
 
     // Forward to remote live website if local

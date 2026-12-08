@@ -1,5 +1,6 @@
 import { MongoClient, Db } from "mongodb";
-import { Booking, Invoice, StaffMember, Client, AttendanceRecord } from "@/types";
+import { Booking, Invoice, StaffMember, Client, AttendanceRecord, LeaveRequest } from "@/types";
+import { StudioHoliday } from "@/data/servicesData";
 
 const uri = process.env.MONGODB_URI || "";
 
@@ -295,6 +296,77 @@ export async function saveAttendanceRecordToMongo(record: AttendanceRecord): Pro
     return true;
   } catch (err) {
     console.warn("Error saving attendance to MongoDB:", err);
+    return false;
+  }
+}
+
+// ─── Leave Requests Permanent Storage ────────────────────────────
+
+export async function fetchLeavesFromMongo(): Promise<LeaveRequest[] | null> {
+  try {
+    const db = await getMongoDb();
+    if (!db) return null;
+    const collection = db.collection<LeaveRequest>("leaves");
+    const docs = await collection.find({}).sort({ createdAt: -1 }).toArray();
+    return docs.map(({ _id, ...rest }: any) => rest as LeaveRequest);
+  } catch (err) {
+    console.warn("Error reading leaves from MongoDB:", err);
+    return null;
+  }
+}
+
+export async function saveLeaveToMongo(leave: LeaveRequest): Promise<boolean> {
+  try {
+    const db = await getMongoDb();
+    if (!db) return false;
+    const collection = db.collection("leaves");
+    await collection.updateOne({ id: leave.id }, { $set: leave }, { upsert: true });
+    return true;
+  } catch (err) {
+    console.warn("Error saving leave to MongoDB:", err);
+    return false;
+  }
+}
+
+// ─── Studio Settings (Service Prices & Holidays) ─────────────────
+
+export interface PersistedStudioSettings {
+  id: string;
+  servicePrices?: Record<string, number>;
+  holidays?: StudioHoliday[];
+  updatedAt?: string;
+}
+
+export async function fetchStudioSettingsFromMongo(): Promise<PersistedStudioSettings | null> {
+  try {
+    const db = await getMongoDb();
+    if (!db) return null;
+    const collection = db.collection<PersistedStudioSettings>("studio_settings");
+    const doc = await collection.findOne({ id: "default" });
+    if (!doc) return null;
+    const { _id, ...rest } = doc as any;
+    return rest as PersistedStudioSettings;
+  } catch (err) {
+    console.warn("Error reading studio settings from MongoDB:", err);
+    return null;
+  }
+}
+
+export async function saveStudioSettingsToMongo(
+  settings: Omit<PersistedStudioSettings, "id">
+): Promise<boolean> {
+  try {
+    const db = await getMongoDb();
+    if (!db) return false;
+    const collection = db.collection("studio_settings");
+    await collection.updateOne(
+      { id: "default" },
+      { $set: { id: "default", ...settings, updatedAt: new Date().toISOString() } },
+      { upsert: true }
+    );
+    return true;
+  } catch (err) {
+    console.warn("Error saving studio settings to MongoDB:", err);
     return false;
   }
 }

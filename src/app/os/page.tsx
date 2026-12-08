@@ -363,6 +363,14 @@ export default function RseOsPage() {
     studioName: string;
     url: string;
   } | null>(null);
+  const [clientSearchQuery, setClientSearchQuery] = useState("");
+  const [isSubmittingBooking, setIsSubmittingBooking] = useState(false);
+  const [confirmDialog, setConfirmDialog] = useState<{
+    title: string;
+    message: string;
+    confirmLabel?: string;
+    onConfirm: () => void;
+  } | null>(null);
 
   // Booking Edit Mode State (Admin Editable Cards)
   const [isEditingBooking, setIsEditingBooking] = useState(false);
@@ -420,11 +428,16 @@ export default function RseOsPage() {
   };
 
   const handleDeleteBooking = (id: string, code: string, couple: string) => {
-    if (window.confirm(`શું તમે ખરેખર ${code} (${couple}) બુકિંગ ડિલીટ કરવા માંગો છો?`)) {
-      deleteBooking(id);
-      setSelectedBookingForDetails(null);
-      setIsEditingBooking(false);
-    }
+    setConfirmDialog({
+      title: "બુકિંગ સ્લોટ ડિલીટ કરો?",
+      message: `શું તમે ખરેખર ${code} (${couple}) સ્લોટ કાયમ માટે હટાવવા માંગો છો?`,
+      confirmLabel: "હા, ડિલીટ કરો",
+      onConfirm: () => {
+        deleteBooking(id);
+        setSelectedBookingForDetails(null);
+        setIsEditingBooking(false);
+      },
+    });
   };
 
   // Search and Filters
@@ -548,6 +561,34 @@ export default function RseOsPage() {
       setFormPackage("Birthday Highlight (બર્થડે હાઇલાઇટ)");
       setFormPrice(4500);
       setFormAdvanceAmount(2250);
+    }
+    setFormAdvancePaid(true);
+    setFormAssignedTo("");
+    setFormRawLink("");
+    setFormNotes("");
+    setShowNewBookingModal(true);
+  };
+
+  // Helper: Repeat Slot for existing Client (pre-fills Studio, Phone, Email, Region while keeping independent dated slot)
+  const openNewBookingForClient = (client: Client) => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, "0");
+    const d = String(now.getDate()).padStart(2, "0");
+    const todayStr = `${y}-${m}-${d}`;
+    const targetRegion: "indian" | "foreign" = client.region === "foreign" ? "foreign" : "indian";
+    const firstPkg = services.find((s) => s.region === targetRegion && !s.isFreeDemo) || services.find((s) => s.region === targetRegion);
+
+    setFormCouple("");
+    setFormStudio(client.studioName === "ડાયરેક્ટ ક્લાયન્ટ" ? "" : client.studioName);
+    setFormPhone(client.phone || "");
+    setFormEmail(client.email || "");
+    setFormRegion(targetRegion);
+    setFormSlotDate(todayStr);
+    if (firstPkg) {
+      applyPackageSelection(firstPkg.name, targetRegion, todayStr);
+    } else {
+      setFormDeliveryDate(calculateDefaultDeliveryDate(todayStr, 5));
     }
     setFormAdvancePaid(true);
     setFormAssignedTo("");
@@ -735,10 +776,11 @@ export default function RseOsPage() {
     setShowLeaveApplyModal(false);
   };
 
-  // Add Booking Submit
+  // Add Booking Submit (with double-click guard)
   const handleCreateBooking = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formCouple.trim()) return;
+    if (isSubmittingBooking || !formCouple.trim()) return;
+    setIsSubmittingBooking(true);
 
     const totalAmt = Number(formPrice) || 0;
     const advance = Number(formAdvanceAmount) || Math.round(totalAmt / 2);
@@ -785,6 +827,9 @@ export default function RseOsPage() {
     setFormNotes("");
     setFormAssignedTo("");
     setShowNewBookingModal(false);
+    setSyncNotice("✓ નવો સ્લોટ ઉમેરાયો અને ક્લાયન્ટ ડિરેક્ટરી સિંક થઈ!");
+    setTimeout(() => setSyncNotice(null), 3000);
+    setTimeout(() => setIsSubmittingBooking(false), 500);
   };
 
   // Active User Effective Permissions (Computed safely)
@@ -1151,10 +1196,45 @@ export default function RseOsPage() {
   })();
 
   // ─────────────────────────────────────────────────────────────────
-  // SCREEN 2: LOGGED-IN VIEW (MAC / IPHONE)
+  // SCREEN 2: LOGGED-IN VIEW (MAC WORKSTATION SIDEBAR + IPHONE)
   // ─────────────────────────────────────────────────────────────────
+  const tabMeta: Record<typeof effectiveAdminTab, { title: string; subtitle: string }> = {
+    kanban: {
+      title: "પ્રોડક્શન બોર્ડ",
+      subtitle: "8-સ્ટેજ લાઇવ એડિટિંગ પાઇપલાઇન",
+    },
+    calendar: {
+      title: "તમામ બુકિંગ્સ અને સ્લોટ્સ",
+      subtitle: "તારીખ મુજબ શિડ્યુલ અને રજિસ્ટર",
+    },
+    invoices: {
+      title: "ઇન્વોઇસ અને બિલિંગ",
+      subtitle: "ક્લાયન્ટ બિલ, એડવાન્સ અને બાકી હિસાબ",
+    },
+    clients: {
+      title: "ક્લાયન્ટ્સ ડિરેક્ટરી",
+      subtitle: "સ્ટુડિયો પ્રોફાઇલ, કુલ સ્લોટ અને ખાતાવહી",
+    },
+    staff: {
+      title: "એડિટર્સ અને ટીમ",
+      subtitle: "પરમિશન, પગાર અને લાઇવ હાજરી",
+    },
+    leaves: {
+      title: "રજા અરજીઓ",
+      subtitle: "ટીમ લીવ રિવ્યૂ અને મંજૂરી",
+    },
+    settings: {
+      title: "સેટિંગ્સ અને ક્લાઉડ સિંક",
+      subtitle: "MongoDB, પેકેજ ભાવ અને રજા કેલેન્ડર",
+    },
+    my_desk: {
+      title: "મારી રજા અને પગાર",
+      subtitle: "વ્યક્તિગત પંચ, રજા અને પે-સ્લિપ",
+    },
+  };
+
   return (
-    <div className="min-h-screen bg-[#F8F7F4] text-[#1C1C1E] flex flex-col font-sans">
+    <div className="min-h-screen bg-[#FAF9F6] text-[#1C1C1E] flex flex-col font-sans">
       <head>
         <title>RSE | OS - Studio Production</title>
         <link rel="manifest" href="/manifest-os.json" />
@@ -1163,431 +1243,561 @@ export default function RseOsPage() {
         <meta name="apple-mobile-web-app-title" content="RSE OS" />
         <link rel="apple-touch-icon" href="/rse-logo.png" />
       </head>
-      {/* ── Top Bar (macOS Window Header) ── */}
-      <header className="sticky top-0 z-40 bg-white/85 backdrop-blur-md border-b border-[#E5E5EA] px-4 sm:px-6 py-2.5">
-        <div className="max-w-7xl mx-auto flex items-center justify-between gap-3">
-          {/* Left: Branding & Role (With native traffic light spacing) */}
-          <div className="flex items-center space-x-3 pl-2 sm:pl-16">
-            <div className="h-8 w-8 rounded-xl bg-[#6B2E4C] text-white flex items-center justify-center font-black text-sm shadow-sm">
-              R
-            </div>
-            <div>
-              <div className="flex items-center space-x-2">
-                <span className="font-extrabold text-sm tracking-tight text-[#1C1C1E]">
-                  RSE | OS
-                </span>
-                <span className="px-2 py-0.5 rounded-full bg-[#6B2E4C]/10 text-[#6B2E4C] text-2xs font-bold uppercase tracking-wider">
-                  {isSuperAdmin ? "Super Admin" : currentUser.role}
-                </span>
-              </div>
-              <p className="text-2xs text-[#8E8E93] hidden sm:block">
-                {currentUser.name} • Gandhinagar Studio
-              </p>
-            </div>
-          </div>
-
-          {/* Right: Cloud Sync, Add Booking, Punch Status & Logout */}
-          <div className="flex items-center space-x-2">
-
-            {/* Live Website Cloud Sync Button (MongoDB Atlas Auto-Sync) */}
-            <button
-              onClick={handleManualSync}
-              disabled={isSyncing}
-              className={`px-2.5 sm:px-3 py-1.5 rounded-xl border text-xs font-bold transition shadow-sm flex items-center space-x-1.5 active:scale-95 ${
-                isSyncing
-                  ? "bg-amber-50 text-amber-800 border-amber-300 animate-pulse"
-                  : "bg-white hover:bg-[#F8F7F4] text-[#1C1C1E] border-[#D1D1D6]"
-              }`}
-              title={`MongoDB Atlas લાઈવ કનેક્ટેડ • ઑટો બેકગ્રાઉન્ડ સિન્ક સક્રિય છે${
-                lastSyncedAt ? ` • છેલ્લું સિન્ક: ${lastSyncedAt.toLocaleTimeString()}` : ""
-              }`}
-            >
-              <span
-                className={`h-2 w-2 rounded-full shrink-0 ${
-                  isSyncing ? "bg-amber-500 animate-ping" : "bg-emerald-500 animate-pulse"
-                }`}
-              />
-              <span className="hidden md:inline font-mono">
-                {isSyncing ? "સિન્ક થાય છે..." : "MongoDB લાઇવ"}
-              </span>
-              <RefreshCw className={`h-3 w-3 text-[#6B2E4C] ${isSyncing ? "animate-spin" : ""}`} />
-            </button>
-
-            {/* Quick Add Booking Button (Permission Controlled) */}
-            {currentPerms.canCreateBooking && (
-              <button
-                onClick={openNewBookingModal}
-                className="px-3.5 py-1.5 rounded-xl bg-[#6B2E4C] text-white text-xs font-bold hover:bg-[#58243E] transition shadow-sm flex items-center space-x-1.5 active:scale-95"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">+ નવું બુકિંગ ઉમેરો</span>
-                <span className="sm:hidden">+ બુકિંગ</span>
-              </button>
-            )}
-
-            {/* Quick Punch In/Out button for Staff (All non-super-admins) */}
-            {!isSuperAdmin && (
-              todayRecord?.punchOut ? (
-                <span className="badge bg-[#E5E5EA] text-[#8E8E93] border border-[#D1D1D6] text-2xs px-2 py-1 rounded-lg">
-                  Shift Done
-                </span>
-              ) : todayRecord ? (
-                <button
-                  onClick={punchOut}
-                  className="px-2.5 py-1 rounded-xl bg-red-50 text-red-700 border border-red-200 text-2xs font-semibold hover:bg-red-100 transition active:scale-95"
-                >
-                  Punch Out
-                </button>
-              ) : (
-                <button
-                  onClick={() => punchIn("mac")}
-                  className="px-2.5 py-1 rounded-xl bg-emerald-50 text-emerald-800 border border-emerald-200 text-2xs font-bold hover:bg-emerald-100 transition active:scale-95 flex items-center space-x-1"
-                >
-                  <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-                  <span>Punch In</span>
-                </button>
-              )
-            )}
-
-            {/* Logout button */}
-            <button
-              onClick={logout}
-              title="Logout"
-              className="p-1.5 rounded-xl text-[#8E8E93] hover:text-red-600 hover:bg-red-50 transition"
-            >
-              <LogOut className="h-4 w-4" />
-            </button>
-          </div>
-        </div>
-      </header>
 
       {/* Toast Notice for Live Cloud Sync */}
       {syncNotice && (
-        <div className="fixed top-14 right-6 z-50 px-4 py-2.5 rounded-2xl bg-[#1C1C1E] text-white text-xs font-semibold shadow-2xl flex items-center space-x-2 animate-fadeIn border border-white/10">
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed top-4 right-5 z-50 px-4 py-2.5 rounded-2xl bg-[#1C1C1E] text-white text-xs font-semibold shadow-2xl flex items-center space-x-2 border border-white/10"
+        >
           <span>{syncNotice}</span>
         </div>
       )}
 
       {/* ─────────────────────────────────────────────────────────────
-          ADMIN MASTER SUITE (Keyur Rao / Nirali Dhorajiya)
+          ADMIN MASTER SUITE (Clean Mac Sidebar + Spacious Studio Canvas)
       ───────────────────────────────────────────────────────────── */}
       {isAdmin ? (
-        <div className="flex-1 flex flex-col max-w-7xl w-full mx-auto p-3 sm:p-6 pb-24 md:pb-6 space-y-4">
-          {/* Mobile Safari Standalone App Install Banner */}
-          {showIosInstallPrompt && (
-            <div className="md:hidden bg-[#6B2E4C] text-white p-3 rounded-2xl shadow-md flex items-center justify-between gap-3 text-xs">
-              <div className="flex items-center space-x-2.5">
-                <Smartphone className="h-5 w-5 shrink-0 text-amber-200" />
-                <div>
-                  <p className="font-bold">અસલી iPhone એપ તરીકે ઇન્સ્ટોલ કરો</p>
-                  <p className="text-2xs text-white/85">
-                    નીચે <strong>Share (⎋)</strong> દબાવી <strong>&quot;Add to Home Screen&quot;</strong> પસંદ કરો
+        <div className="flex-1 flex flex-col md:flex-row min-h-screen">
+          {/* ── Desktop Left Sidebar Rail ── */}
+          <aside className="hidden md:flex w-60 shrink-0 flex-col justify-between bg-[#F3F1EC] border-r border-[#E4E1DA] px-3 pb-4 pt-9 select-none sticky top-0 h-screen">
+            <div className="space-y-5 overflow-y-auto pr-0.5">
+              {/* Brand Lockup */}
+              <div className="flex items-center space-x-2.5 px-2.5">
+                <div className="h-9 w-9 rounded-xl bg-[#6B2E4C] text-white flex items-center justify-center font-black text-base shadow-sm shrink-0">
+                  R
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center space-x-1.5">
+                    <span className="font-extrabold text-sm tracking-tight text-[#1C1C1E]">
+                      RSE | OS
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded-md bg-[#6B2E4C]/10 text-[#6B2E4C] text-[10px] font-bold">
+                      {isSuperAdmin ? "Admin" : currentUser.role}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#6E6E73] truncate">Gandhinagar Studio</p>
+                </div>
+              </div>
+
+              {/* Navigation Groups */}
+              <nav className="space-y-4 text-xs" aria-label="Primary Studio Navigation">
+                {/* Group 1: Workspace */}
+                <div className="space-y-1">
+                  <p className="px-2.5 text-[10px] font-bold tracking-wider uppercase text-[#8E8E93]">
+                    વર્કસ્પેસ
                   </p>
-                </div>
-              </div>
-              <button
-                onClick={() => {
-                  setShowIosInstallPrompt(false);
-                  localStorage.setItem("rse_ios_banner_dismissed", "1");
-                }}
-                className="px-2 py-1 rounded-lg bg-white/15 text-2xs font-bold shrink-0"
-              >
-                ✕
-              </button>
-            </div>
-          )}
-          {/* ── Production Health & KPI Banner ── */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-            <div className="bg-white p-3.5 rounded-2xl border border-[#E5E5EA] shadow-xs flex items-center justify-between">
-              <div>
-                <span className="text-2xs text-[#8E8E93] font-semibold uppercase block">કુલ પ્રોજેક્ટ્સ</span>
-                <span className="text-xl font-black text-[#1C1C1E]">{workspaceProjects.length}</span>
-              </div>
-              <span className="h-9 w-9 rounded-xl bg-[#6B2E4C]/10 text-[#6B2E4C] flex items-center justify-center font-bold text-sm">
-                🎞️
-              </span>
-            </div>
-            <div className="bg-white p-3.5 rounded-2xl border border-[#E5E5EA] shadow-xs flex items-center justify-between">
-              <div>
-                <span className="text-2xs text-[#8E8E93] font-semibold uppercase block">ચાલુ એડિટિંગ</span>
-                <span className="text-xl font-black text-[#6B2E4C]">
-                  {workspaceProjects.filter(b => b.status === "in_selection_cut" || b.status === "in_edit_polish" || b.status === "in_revision").length}
-                </span>
-              </div>
-              <span className="h-9 w-9 rounded-xl bg-purple-50 text-purple-700 flex items-center justify-center font-bold text-sm">
-                🎬
-              </span>
-            </div>
-            <div className="bg-white p-3.5 rounded-2xl border border-[#E5E5EA] shadow-xs flex items-center justify-between">
-              <div>
-                <span className="text-2xs text-[#8E8E93] font-semibold uppercase block">ડેટા/ફૂટેજ બાકી</span>
-                <span className="text-xl font-black text-amber-700">
-                  {workspaceProjects.filter(b => b.status === "awaiting_footage").length}
-                </span>
-              </div>
-              <span className="h-9 w-9 rounded-xl bg-amber-50 text-amber-800 flex items-center justify-center font-bold text-sm">
-                ⏳
-              </span>
-            </div>
-            <div className="bg-white p-3.5 rounded-2xl border border-[#E5E5EA] shadow-xs flex items-center justify-between">
-              <div>
-                <span className="text-2xs text-[#8E8E93] font-semibold uppercase block">ડિલિવર થયેલ</span>
-                <span className="text-xl font-black text-emerald-700">
-                  {workspaceProjects.filter(b => b.status === "delivered_done").length}
-                </span>
-              </div>
-              <span className="h-9 w-9 rounded-xl bg-emerald-50 text-emerald-800 flex items-center justify-center font-bold text-sm">
-                ✅
-              </span>
-            </div>
-          </div>
-
-          {/* ── Top Workspace Navigation Tabs (Permission Controlled) ── */}
-          <nav className="flex items-center space-x-1 sm:space-x-2 overflow-x-auto pb-1 border-b border-[#E5E5EA] text-xs font-semibold scrollbar-none">
-            <button
-              onClick={() => setAdminTab("kanban")}
-              className={`px-3.5 py-1.5 rounded-xl whitespace-nowrap transition flex items-center space-x-1.5 ${
-                effectiveAdminTab === "kanban"
-                  ? "bg-[#6B2E4C] text-white font-bold shadow-sm"
-                  : "text-[#3A3A3C] hover:bg-[#E5E5EA]"
-              }`}
-            >
-              <Kanban className="h-3.5 w-3.5" />
-              <span>📋 પ્રોડક્શન કાનબાન</span>
-              <span className="ml-1 text-2xs px-1.5 py-0.2 rounded-full bg-black/20 text-white">
-                {workspaceProjects.length}
-              </span>
-            </button>
-            {currentPerms.canViewAllBookings && (
-              <button
-                onClick={() => setAdminTab("calendar")}
-                className={`px-3.5 py-1.5 rounded-xl whitespace-nowrap transition flex items-center space-x-1.5 ${
-                  effectiveAdminTab === "calendar"
-                    ? "bg-[#6B2E4C] text-white font-bold shadow-sm"
-                    : "text-[#3A3A3C] hover:bg-[#E5E5EA]"
-                }`}
-              >
-                <Calendar className="h-3.5 w-3.5" />
-                <span>📅 તમામ બુકિંગ્સ & સ્લોટ્સ</span>
-              </button>
-            )}
-            {currentPerms.canViewPricingAndInvoices && (
-              <button
-                onClick={() => setAdminTab("invoices")}
-                className={`px-3.5 py-1.5 rounded-xl whitespace-nowrap transition flex items-center space-x-1.5 ${
-                  effectiveAdminTab === "invoices"
-                    ? "bg-[#6B2E4C] text-white font-bold shadow-sm"
-                    : "text-[#3A3A3C] hover:bg-[#E5E5EA]"
-                }`}
-              >
-                <FileText className="h-3.5 w-3.5" />
-                <span>🧾 ઇન્વોઇસ & બિલિંગ આર્કાઇવ</span>
-                {invoices.length > 0 && (
-                  <span className="ml-1 text-2xs px-1.5 py-0.2 rounded-full bg-black/20 text-white">
-                    {invoices.length}
-                  </span>
-                )}
-              </button>
-            )}
-            {currentPerms.canViewClientsDirectory && (
-              <button
-                onClick={() => setAdminTab("clients")}
-                className={`px-3.5 py-1.5 rounded-xl whitespace-nowrap transition flex items-center space-x-1.5 ${
-                  effectiveAdminTab === "clients"
-                    ? "bg-[#6B2E4C] text-white font-bold shadow-sm"
-                    : "text-[#3A3A3C] hover:bg-[#E5E5EA]"
-                }`}
-              >
-                <Phone className="h-3.5 w-3.5" />
-                <span>📇 ક્લાયન્ટ્સ ({clients.length})</span>
-              </button>
-            )}
-            {currentPerms.canManageStaffAndSalary && (
-              <>
-                <button
-                  onClick={() => setAdminTab("staff")}
-                  className={`px-3.5 py-1.5 rounded-xl whitespace-nowrap transition flex items-center space-x-1.5 ${
-                    effectiveAdminTab === "staff"
-                      ? "bg-[#6B2E4C] text-white font-bold shadow-sm"
-                      : "text-[#3A3A3C] hover:bg-[#E5E5EA]"
-                  }`}
-                >
-                  <Users className="h-3.5 w-3.5" />
-                  <span>👥 એડિટર્સ & ટીમ ({staff.length})</span>
-                </button>
-                <button
-                  onClick={() => setAdminTab("leaves")}
-                  className={`px-3.5 py-1.5 rounded-xl whitespace-nowrap transition flex items-center space-x-1.5 ${
-                    effectiveAdminTab === "leaves"
-                      ? "bg-[#6B2E4C] text-white font-bold shadow-sm"
-                      : "text-[#3A3A3C] hover:bg-[#E5E5EA]"
-                  }`}
-                >
-                  <CalendarDays className="h-3.5 w-3.5" />
-                  <span>🏖️ રજા અરજીઓ</span>
-                  {leaveRequests.filter((l) => l.status === "pending").length > 0 && (
-                    <span className="ml-1 text-2xs px-1.5 py-0.2 rounded-full bg-amber-400 text-[#6B2E4C] font-black">
-                      {leaveRequests.filter((l) => l.status === "pending").length}
-                    </span>
-                  )}
-                </button>
-              </>
-            )}
-            {currentPerms.canManageSettings && (
-              <button
-                onClick={() => setAdminTab("settings")}
-                className={`px-3.5 py-1.5 rounded-xl whitespace-nowrap transition flex items-center space-x-1.5 ${
-                  effectiveAdminTab === "settings"
-                    ? "bg-[#6B2E4C] text-white font-bold shadow-sm"
-                    : "text-[#3A3A3C] hover:bg-[#E5E5EA]"
-                }`}
-              >
-                <Settings className="h-3.5 w-3.5" />
-                <span>⚙️ બેકઅપ & સેટિંગ્સ</span>
-              </button>
-            )}
-            {!isSuperAdmin && (
-              <button
-                onClick={() => setAdminTab("my_desk")}
-                className={`px-3.5 py-1.5 rounded-xl whitespace-nowrap transition flex items-center space-x-1.5 ${
-                  effectiveAdminTab === "my_desk"
-                    ? "bg-[#6B2E4C] text-white font-bold shadow-sm"
-                    : "text-[#3A3A3C] hover:bg-[#E5E5EA]"
-                }`}
-              >
-                <Briefcase className="h-3.5 w-3.5" />
-                <span>👤 મારી રજા & પગાર</span>
-              </button>
-            )}
-          </nav>
-
-          {/* ── TAB 2: 8-STAGE KANBAN ── */}
-          {effectiveAdminTab === "kanban" && (
-            <div className="space-y-3 animate-fadeIn">
-              {/* Search & Region Filter Bar */}
-              <div className="flex flex-col sm:flex-row items-center justify-between gap-2.5">
-                <div className="flex items-center space-x-2">
-                  <div className="bg-[#E5E5EA] p-0.5 rounded-xl flex items-center text-xs">
-                    <button
-                      onClick={() => setRegionFilter("all")}
-                      className={`px-2.5 py-1 rounded-lg transition ${
-                        regionFilter === "all" ? "bg-white font-bold text-[#1C1C1E] shadow-sm" : "text-[#8E8E93]"
-                      }`}
-                    >
-                      બધા ({workspaceProjects.length})
-                    </button>
-                    <button
-                      onClick={() => setRegionFilter("indian")}
-                      className={`px-2.5 py-1 rounded-lg transition ${
-                        regionFilter === "indian"
-                          ? "bg-white font-bold text-[#1C1C1E] shadow-sm"
-                          : "text-[#8E8E93]"
-                      }`}
-                    >
-                      🇮🇳 ઇન્ડિયન ({workspaceProjects.filter((b) => b.region === "indian").length})
-                    </button>
-                    <button
-                      onClick={() => setRegionFilter("foreign")}
-                      className={`px-2.5 py-1 rounded-lg transition ${
-                        regionFilter === "foreign"
-                          ? "bg-white font-bold text-[#1C1C1E] shadow-sm"
-                          : "text-[#8E8E93]"
-                      }`}
-                    >
-                      🌍 ફોરેન ({workspaceProjects.filter((b) => b.region === "foreign").length})
-                    </button>
-                  </div>
-                </div>
-
-                <div className="relative w-full sm:w-64">
-                  <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-[#8E8E93]" />
-                  <input
-                    ref={searchInputRef}
-                    type="text"
-                    placeholder="કપલ, સ્ટુડિયો, કોડ શોધો... (Cmd+K)"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-[#D1D1D6] bg-white text-xs focus:outline-none focus:ring-1 focus:ring-[#6B2E4C]"
-                  />
-                </div>
-              </div>
-
-              {/* ── Feature 6: Editor Workload & Capacity Meter (Admin / All Bookings Permission Only) ── */}
-              {currentPerms.canViewAllBookings && (
-              <div className="bg-white p-3 rounded-2xl border border-[#E5E5EA] shadow-2xs space-y-2">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center space-x-2">
-                    <span className="text-xs font-bold text-[#1C1C1E] flex items-center space-x-1.5">
-                      <span>👥</span>
-                      <span>એડિટર વાઇઝ વર્કલોડ (Editor Capacity Meter)</span>
-                    </span>
-                    <span className="text-2xs text-[#8E8E93] hidden sm:inline">
-                      (એડિટર પર ક્લિક કરીને તેમના પ્રોજેક્ટ્સ ફિલ્ટર કરો)
-                    </span>
-                  </div>
-                  {selectedEditorFilter && (
-                    <button
-                      onClick={() => setSelectedEditorFilter(null)}
-                      className="text-2xs font-bold text-[#6B2E4C] hover:underline flex items-center space-x-1 bg-[#6B2E4C]/10 px-2 py-0.5 rounded-lg"
-                    >
-                      <span>બધા દર્શાવો (Clear Filter) ✕</span>
-                    </button>
-                  )}
-                </div>
-
-                <div className="flex items-center space-x-2 overflow-x-auto pb-1 scrollbar-none">
-                  {/* All button */}
                   <button
-                    onClick={() => setSelectedEditorFilter(null)}
-                    className={`px-3 py-1.5 rounded-xl border text-xs font-bold transition whitespace-nowrap flex items-center space-x-1.5 ${
-                      selectedEditorFilter === null
-                        ? "bg-[#6B2E4C] text-white border-[#6B2E4C] shadow-xs"
-                        : "bg-[#F8F7F4] text-[#1C1C1E] border-[#E5E5EA] hover:border-[#6B2E4C]/40"
+                    type="button"
+                    onClick={() => setAdminTab("kanban")}
+                    className={`w-full px-2.5 py-2 rounded-xl flex items-center justify-between transition-colors cursor-pointer ${
+                      effectiveAdminTab === "kanban"
+                        ? "bg-[#6B2E4C] text-white font-bold shadow-xs"
+                        : "text-[#3A3A3C] hover:bg-black/[0.04] font-medium"
                     }`}
                   >
-                    <span>સમગ્ર ટીમ ({bookings.filter((b) => b.status !== "delivered_done").length})</span>
+                    <span className="flex items-center space-x-2.5">
+                      <Kanban className="h-4 w-4 shrink-0" />
+                      <span>પ્રોડક્શન બોર્ડ</span>
+                    </span>
+                    <span
+                      className={`text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded-md ${
+                        effectiveAdminTab === "kanban"
+                          ? "bg-white/20 text-white"
+                          : "bg-black/[0.06] text-[#3A3A3C]"
+                      }`}
+                    >
+                      {workspaceProjects.length}
+                    </span>
                   </button>
 
-                  {staff
-                    .filter((s) => s.role === "editor" || s.role === "admin")
-                    .map((member) => {
-                      const activeCount = bookings.filter(
-                        (b) => b.assignedTo === member.id && b.status !== "delivered_done"
-                      ).length;
-                      const isSelected = selectedEditorFilter === member.id;
+                  {currentPerms.canViewAllBookings && (
+                    <button
+                      type="button"
+                      onClick={() => setAdminTab("calendar")}
+                      className={`w-full px-2.5 py-2 rounded-xl flex items-center justify-between transition-colors cursor-pointer ${
+                        effectiveAdminTab === "calendar"
+                          ? "bg-[#6B2E4C] text-white font-bold shadow-xs"
+                          : "text-[#3A3A3C] hover:bg-black/[0.04] font-medium"
+                      }`}
+                    >
+                      <span className="flex items-center space-x-2.5">
+                        <Calendar className="h-4 w-4 shrink-0" />
+                        <span>તમામ બુકિંગ્સ</span>
+                      </span>
+                    </button>
+                  )}
+                </div>
 
-                      let badgeColor = "bg-emerald-100 text-emerald-800 border-emerald-200";
-                      let statusEmoji = "🟢";
-                      if (activeCount >= 5) {
-                        badgeColor = "bg-red-100 text-red-800 border-red-200";
-                        statusEmoji = "🔴";
-                      } else if (activeCount >= 3) {
-                        badgeColor = "bg-amber-100 text-amber-800 border-amber-200";
-                        statusEmoji = "🟡";
-                      }
-
-                      return (
-                        <button
-                          key={member.id}
-                          onClick={() => setSelectedEditorFilter(isSelected ? null : member.id)}
-                          className={`px-3 py-1.5 rounded-xl border text-xs transition whitespace-nowrap flex items-center space-x-2 ${
-                            isSelected
-                              ? "bg-[#6B2E4C]/10 border-[#6B2E4C] text-[#6B2E4C] font-black ring-2 ring-[#6B2E4C]/20"
-                              : "bg-white text-[#1C1C1E] border-[#E5E5EA] hover:border-[#6B2E4C]/40 font-semibold"
+                {/* Group 2: CRM & Finance */}
+                {(currentPerms.canViewClientsDirectory || currentPerms.canViewPricingAndInvoices) && (
+                  <div className="space-y-1">
+                    <p className="px-2.5 text-[10px] font-bold tracking-wider uppercase text-[#8E8E93]">
+                      ક્લાયન્ટ અને બિલિંગ
+                    </p>
+                    {currentPerms.canViewClientsDirectory && (
+                      <button
+                        type="button"
+                        onClick={() => setAdminTab("clients")}
+                        className={`w-full px-2.5 py-2 rounded-xl flex items-center justify-between transition-colors cursor-pointer ${
+                          effectiveAdminTab === "clients"
+                            ? "bg-[#6B2E4C] text-white font-bold shadow-xs"
+                            : "text-[#3A3A3C] hover:bg-black/[0.04] font-medium"
+                        }`}
+                      >
+                        <span className="flex items-center space-x-2.5">
+                          <UserCheck className="h-4 w-4 shrink-0" />
+                          <span>ક્લાયન્ટ્સ</span>
+                        </span>
+                        <span
+                          className={`text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded-md ${
+                            effectiveAdminTab === "clients"
+                              ? "bg-white/20 text-white"
+                              : "bg-black/[0.06] text-[#3A3A3C]"
                           }`}
                         >
-                          <span className="truncate max-w-[100px]">{member.name.split(" ")[0]}</span>
+                          {clients.length}
+                        </span>
+                      </button>
+                    )}
+
+                    {currentPerms.canViewPricingAndInvoices && (
+                      <button
+                        type="button"
+                        onClick={() => setAdminTab("invoices")}
+                        className={`w-full px-2.5 py-2 rounded-xl flex items-center justify-between transition-colors cursor-pointer ${
+                          effectiveAdminTab === "invoices"
+                            ? "bg-[#6B2E4C] text-white font-bold shadow-xs"
+                            : "text-[#3A3A3C] hover:bg-black/[0.04] font-medium"
+                        }`}
+                      >
+                        <span className="flex items-center space-x-2.5">
+                          <FileText className="h-4 w-4 shrink-0" />
+                          <span>ઇન્વોઇસ અને બિલ</span>
+                        </span>
+                        {invoices.length > 0 && (
                           <span
-                            className={`px-1.5 py-0.2 rounded-md font-mono font-bold text-2xs border ${badgeColor}`}
+                            className={`text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded-md ${
+                              effectiveAdminTab === "invoices"
+                                ? "bg-white/20 text-white"
+                                : "bg-black/[0.06] text-[#3A3A3C]"
+                            }`}
                           >
-                            {statusEmoji} {activeCount}
+                            {invoices.length}
+                          </span>
+                        )}
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Group 3: Team & HR */}
+                {(currentPerms.canManageStaffAndSalary || !isSuperAdmin) && (
+                  <div className="space-y-1">
+                    <p className="px-2.5 text-[10px] font-bold tracking-wider uppercase text-[#8E8E93]">
+                      સ્ટુડિયો ટીમ
+                    </p>
+                    {currentPerms.canManageStaffAndSalary && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setAdminTab("staff")}
+                          className={`w-full px-2.5 py-2 rounded-xl flex items-center justify-between transition-colors cursor-pointer ${
+                            effectiveAdminTab === "staff"
+                              ? "bg-[#6B2E4C] text-white font-bold shadow-xs"
+                              : "text-[#3A3A3C] hover:bg-black/[0.04] font-medium"
+                          }`}
+                        >
+                          <span className="flex items-center space-x-2.5">
+                            <Users className="h-4 w-4 shrink-0" />
+                            <span>એડિટર્સ અને પગાર</span>
+                          </span>
+                          <span
+                            className={`text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded-md ${
+                              effectiveAdminTab === "staff"
+                                ? "bg-white/20 text-white"
+                                : "bg-black/[0.06] text-[#3A3A3C]"
+                            }`}
+                          >
+                            {staff.length}
                           </span>
                         </button>
-                      );
-                    })}
+
+                        <button
+                          type="button"
+                          onClick={() => setAdminTab("leaves")}
+                          className={`w-full px-2.5 py-2 rounded-xl flex items-center justify-between transition-colors cursor-pointer ${
+                            effectiveAdminTab === "leaves"
+                              ? "bg-[#6B2E4C] text-white font-bold shadow-xs"
+                              : "text-[#3A3A3C] hover:bg-black/[0.04] font-medium"
+                          }`}
+                        >
+                          <span className="flex items-center space-x-2.5">
+                            <CalendarDays className="h-4 w-4 shrink-0" />
+                            <span>રજા અરજીઓ</span>
+                          </span>
+                          {leaveRequests.filter((l) => l.status === "pending").length > 0 && (
+                            <span className="text-[11px] font-mono font-bold px-1.5 py-0.5 rounded-md bg-amber-400 text-[#1C1C1E]">
+                              {leaveRequests.filter((l) => l.status === "pending").length}
+                            </span>
+                          )}
+                        </button>
+                      </>
+                    )}
+
+                    {!isSuperAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => setAdminTab("my_desk")}
+                        className={`w-full px-2.5 py-2 rounded-xl flex items-center justify-between transition-colors cursor-pointer ${
+                          effectiveAdminTab === "my_desk"
+                            ? "bg-[#6B2E4C] text-white font-bold shadow-xs"
+                            : "text-[#3A3A3C] hover:bg-black/[0.04] font-medium"
+                        }`}
+                      >
+                        <span className="flex items-center space-x-2.5">
+                          <Briefcase className="h-4 w-4 shrink-0" />
+                          <span>મારી રજા અને પગાર</span>
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Group 4: System */}
+                {currentPerms.canManageSettings && (
+                  <div className="space-y-1">
+                    <p className="px-2.5 text-[10px] font-bold tracking-wider uppercase text-[#8E8E93]">
+                      સિસ્ટમ
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setAdminTab("settings")}
+                      className={`w-full px-2.5 py-2 rounded-xl flex items-center justify-between transition-colors cursor-pointer ${
+                        effectiveAdminTab === "settings"
+                          ? "bg-[#6B2E4C] text-white font-bold shadow-xs"
+                          : "text-[#3A3A3C] hover:bg-black/[0.04] font-medium"
+                      }`}
+                    >
+                      <span className="flex items-center space-x-2.5">
+                        <Settings className="h-4 w-4 shrink-0" />
+                        <span>સેટિંગ્સ અને બેકઅપ</span>
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </nav>
+            </div>
+
+            {/* Bottom Sidebar: Live Sync + Punch + User Profile */}
+            <div className="space-y-2.5 pt-3 border-t border-[#E4E1DA]">
+              <button
+                type="button"
+                onClick={handleManualSync}
+                disabled={isSyncing}
+                className="w-full px-3 py-2 rounded-xl bg-white border border-[#E4E1DA] hover:border-[#6B2E4C]/30 text-xs font-semibold text-[#1C1C1E] flex items-center justify-between transition-colors cursor-pointer"
+                title={lastSyncedAt ? `છેલ્લું સિન્ક: ${lastSyncedAt.toLocaleTimeString()}` : "MongoDB સિન્ક"}
+              >
+                <span className="flex items-center space-x-2">
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      isSyncing ? "bg-amber-500 animate-ping" : "bg-emerald-500"
+                    }`}
+                  />
+                  <span>{isSyncing ? "સિન્ક થાય છે…" : "MongoDB લાઇવ"}</span>
+                </span>
+                <RefreshCw className={`h-3.5 w-3.5 text-[#6B2E4C] ${isSyncing ? "animate-spin" : ""}`} />
+              </button>
+
+              {!isSuperAdmin && (
+                todayRecord?.punchOut ? (
+                  <div className="w-full px-3 py-1.5 rounded-xl bg-[#E5E5EA]/70 text-[#636366] text-[11px] font-semibold text-center">
+                    આજની શિફ્ટ પૂર્ણ
+                  </div>
+                ) : todayRecord ? (
+                  <button
+                    type="button"
+                    onClick={punchOut}
+                    className="w-full px-3 py-1.5 rounded-xl bg-red-50 text-red-700 border border-red-200 text-xs font-semibold hover:bg-red-100 transition-colors cursor-pointer"
+                  >
+                    Punch Out
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => punchIn("mac")}
+                    className="w-full px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-bold hover:bg-emerald-100 transition-colors cursor-pointer"
+                  >
+                    ● Punch In
+                  </button>
+                )
+              )}
+
+              <div className="flex items-center justify-between px-2 py-1.5 rounded-xl bg-white/70 border border-[#E4E1DA]">
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-[#1C1C1E] truncate">{currentUser.name}</p>
+                  <p className="text-[11px] text-[#6E6E73] truncate capitalize">
+                    {isSuperAdmin ? "Super Admin" : currentUser.role}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={logout}
+                  aria-label="Logout"
+                  title="લોગઆઉટ કરો"
+                  className="p-1.5 rounded-lg text-[#6E6E73] hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
+                >
+                  <LogOut className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          </aside>
+
+          {/* ── Right Fluid Workspace Canvas ── */}
+          <div className="flex-1 min-w-0 flex flex-col bg-[#FAF9F6]">
+            {/* Slim Sticky Workspace Topbar */}
+            <header
+              style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+              className="sticky top-0 z-30 bg-white/85 backdrop-blur-md border-b border-[#E4E1DA] px-4 sm:px-6 py-2.5"
+            >
+              <div className="max-w-[1440px] mx-auto flex items-center justify-between gap-3">
+                {/* Mobile Brand + Active Page Title */}
+                <div className="flex items-center space-x-3 min-w-0">
+                  <div className="md:hidden h-8 w-8 rounded-xl bg-[#6B2E4C] text-white flex items-center justify-center font-black text-sm shrink-0">
+                    R
+                  </div>
+                  <div className="min-w-0">
+                    <h1 className="text-sm sm:text-base font-bold text-[#1C1C1E] tracking-tight truncate">
+                      {tabMeta[effectiveAdminTab]?.title}
+                    </h1>
+                    <p className="text-[11px] text-[#6E6E73] hidden sm:block truncate">
+                      {tabMeta[effectiveAdminTab]?.subtitle}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Right: Search + Primary CTA + Mobile Controls */}
+                <div className="flex items-center space-x-2 shrink-0">
+                  {(effectiveAdminTab === "kanban" || effectiveAdminTab === "calendar") && (
+                    <div className="relative hidden sm:block w-56 lg:w-64">
+                      <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#8E8E93] pointer-events-none" />
+                      <input
+                        ref={searchInputRef}
+                        type="text"
+                        placeholder="કપલ, સ્ટુડિયો, કોડ શોધો… (⌘K)"
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-[#D1D1D6] bg-[#FAF9F6] focus:bg-white text-xs focus:outline-none focus:ring-2 focus:ring-[#6B2E4C]/15 focus:border-[#6B2E4C] transition-colors"
+                      />
+                    </div>
+                  )}
+
+                  {/* Mobile Sync & Logout */}
+                  <button
+                    type="button"
+                    onClick={handleManualSync}
+                    disabled={isSyncing}
+                    aria-label="Sync Data"
+                    className="md:hidden p-2 rounded-xl border border-[#D1D1D6] bg-white text-[#1C1C1E]"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 text-[#6B2E4C] ${isSyncing ? "animate-spin" : ""}`} />
+                  </button>
+
+                  {currentPerms.canCreateBooking && (
+                    <button
+                      type="button"
+                      onClick={openNewBookingModal}
+                      className="px-3.5 py-2 rounded-xl bg-[#6B2E4C] text-white text-xs font-bold hover:bg-[#58243E] transition-colors shadow-xs flex items-center space-x-1.5 cursor-pointer"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">નવું સ્લોટ ઉમેરો</span>
+                      <span className="sm:hidden">નવું સ્લોટ</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={logout}
+                    aria-label="Logout"
+                    className="md:hidden p-2 rounded-xl text-[#8E8E93] hover:text-red-600"
+                  >
+                    <LogOut className="h-4 w-4" />
+                  </button>
                 </div>
               </div>
+            </header>
+
+            <div className="flex-1 flex flex-col max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-4 pb-24 md:pb-6 space-y-4">
+              {/* Mobile Safari Standalone App Install Banner */}
+              {showIosInstallPrompt && (
+                <div className="md:hidden bg-[#6B2E4C] text-white p-3 rounded-2xl shadow-md flex items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center space-x-2.5">
+                    <Smartphone className="h-5 w-5 shrink-0 text-amber-200" />
+                    <div>
+                      <p className="font-bold">અસલી iPhone એપ તરીકે ઇન્સ્ટોલ કરો</p>
+                      <p className="text-2xs text-white/85">
+                        નીચે <strong>Share (⎋)</strong> દબાવી <strong>&quot;Add to Home Screen&quot;</strong> પસંદ કરો
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowIosInstallPrompt(false);
+                      localStorage.setItem("rse_ios_banner_dismissed", "1");
+                    }}
+                    className="px-2 py-1 rounded-lg bg-white/15 text-2xs font-bold shrink-0"
+                  >
+                    ✕
+                  </button>
+                </div>
               )}
+
+              {/* ── TAB 2: 8-STAGE KANBAN ── */}
+              {effectiveAdminTab === "kanban" && (
+                <div className="space-y-3">
+                  {/* Sleek Studio Pulse Strip (Replaces cluttered 4 hero boxes + extra rows) */}
+                  <div className="bg-white rounded-2xl border border-[#E4E1DA] px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-4 sm:gap-6">
+                      <div>
+                        <span className="text-[11px] text-[#6E6E73] font-medium block">કુલ પ્રોજેક્ટ્સ</span>
+                        <span className="text-lg font-extrabold text-[#1C1C1E] tabular-nums">
+                          {workspaceProjects.length}
+                        </span>
+                      </div>
+                      <div className="h-7 w-px bg-[#E4E1DA]" />
+                      <div>
+                        <span className="text-[11px] text-[#6E6E73] font-medium block">ચાલુ એડિટિંગ</span>
+                        <span className="text-lg font-extrabold text-[#6B2E4C] tabular-nums">
+                          {
+                            workspaceProjects.filter(
+                              (b) =>
+                                b.status === "in_selection_cut" ||
+                                b.status === "in_edit_polish" ||
+                                b.status === "in_revision"
+                            ).length
+                          }
+                        </span>
+                      </div>
+                      <div className="h-7 w-px bg-[#E4E1DA]" />
+                      <div>
+                        <span className="text-[11px] text-[#6E6E73] font-medium block">ડેટા / ફૂટેજ બાકી</span>
+                        <span className="text-lg font-extrabold text-amber-700 tabular-nums">
+                          {workspaceProjects.filter((b) => b.status === "awaiting_footage").length}
+                        </span>
+                      </div>
+                      <div className="h-7 w-px bg-[#E4E1DA]" />
+                      <div>
+                        <span className="text-[11px] text-[#6E6E73] font-medium block">ડિલિવર થયેલ</span>
+                        <span className="text-lg font-extrabold text-emerald-700 tabular-nums">
+                          {workspaceProjects.filter((b) => b.status === "delivered_done").length}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Mobile Search Fallback */}
+                    <div className="relative sm:hidden w-full">
+                      <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#8E8E93] pointer-events-none" />
+                      <input
+                        type="text"
+                        placeholder="કપલ, સ્ટુડિયો, કોડ શોધો…"
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-[#D1D1D6] bg-[#FAF9F6] text-xs focus:outline-none focus:border-[#6B2E4C]"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Single-Line Filter Toolbar: Region Segmented Pill + Editor Capacity Filter */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-white/80 px-3 py-2 rounded-2xl border border-[#E4E1DA]">
+                    <div className="bg-[#EFECE6] p-0.5 rounded-xl flex items-center text-xs shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setRegionFilter("all")}
+                        className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
+                          regionFilter === "all"
+                            ? "bg-white font-bold text-[#1C1C1E] shadow-2xs"
+                            : "text-[#6E6E73] hover:text-[#1C1C1E]"
+                        }`}
+                      >
+                        બધા ({workspaceProjects.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRegionFilter("indian")}
+                        className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
+                          regionFilter === "indian"
+                            ? "bg-white font-bold text-[#1C1C1E] shadow-2xs"
+                            : "text-[#6E6E73] hover:text-[#1C1C1E]"
+                        }`}
+                      >
+                        ઇન્ડિયન ({workspaceProjects.filter((b) => b.region === "indian").length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRegionFilter("foreign")}
+                        className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
+                          regionFilter === "foreign"
+                            ? "bg-white font-bold text-[#1C1C1E] shadow-2xs"
+                            : "text-[#6E6E73] hover:text-[#1C1C1E]"
+                        }`}
+                      >
+                        ફોરેન ({workspaceProjects.filter((b) => b.region === "foreign").length})
+                      </button>
+                    </div>
+
+                    {currentPerms.canViewAllBookings && (
+                      <div className="flex items-center space-x-1.5 overflow-x-auto scrollbar-none">
+                        <span className="text-[11px] font-semibold text-[#6E6E73] mr-1 hidden lg:inline">
+                          ટીમ લોડ:
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedEditorFilter(null)}
+                          className={`px-2.5 py-1 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                            selectedEditorFilter === null
+                              ? "bg-[#6B2E4C] text-white border-[#6B2E4C]"
+                              : "bg-white text-[#3A3A3C] border-[#E4E1DA] hover:border-[#6B2E4C]/40"
+                          }`}
+                        >
+                          બધા ({bookings.filter((b) => b.status !== "delivered_done").length})
+                        </button>
+                        {staff
+                          .filter((s) => s.role === "editor" || s.role === "admin")
+                          .map((member) => {
+                            const activeCount = bookings.filter(
+                              (b) => b.assignedTo === member.id && b.status !== "delivered_done"
+                            ).length;
+                            const isSelected = selectedEditorFilter === member.id;
+                            const dotColor =
+                              activeCount >= 5
+                                ? "bg-red-500"
+                                : activeCount >= 3
+                                ? "bg-amber-500"
+                                : "bg-emerald-500";
+                            return (
+                              <button
+                                type="button"
+                                key={member.id}
+                                onClick={() => setSelectedEditorFilter(isSelected ? null : member.id)}
+                                className={`px-2.5 py-1 rounded-lg border text-xs transition-colors whitespace-nowrap flex items-center space-x-1.5 cursor-pointer ${
+                                  isSelected
+                                    ? "bg-[#6B2E4C]/10 border-[#6B2E4C] text-[#6B2E4C] font-bold"
+                                    : "bg-white text-[#1C1C1E] border-[#E4E1DA] hover:border-[#6B2E4C]/40 font-medium"
+                                }`}
+                              >
+                                <span className={`h-1.5 w-1.5 rounded-full ${dotColor}`} />
+                                <span className="truncate max-w-[90px]">{member.name.split(" ")[0]}</span>
+                                <span className="font-mono tabular-nums text-[11px] text-[#6E6E73]">
+                                  {activeCount}
+                                </span>
+                              </button>
+                            );
+                          })}
+                      </div>
+                    )}
+                  </div>
 
               {/* 8-Stage Horizontal Scrollable Kanban Columns with Native HTML5 Drag & Drop */}
               <div className="flex space-x-3.5 overflow-x-auto pb-4 select-text">
@@ -2376,12 +2586,16 @@ export default function RseOsPage() {
                                 </a>
                               )}
                               <button
+                                type="button"
                                 onClick={() => {
-                                  if (confirm(`શું તમે ઇન્વોઇસ ${inv.invoiceNumber} ડીલીટ કરવા માંગો છો?`)) {
-                                    deleteInvoice(inv.id);
-                                  }
+                                  setConfirmDialog({
+                                    title: "ઇન્વોઇસ ડિલીટ કરો?",
+                                    message: `શું તમે ઇન્વોઇસ ${inv.invoiceNumber} કાયમ માટે ડિલીટ કરવા માંગો છો?`,
+                                    confirmLabel: "હા, ડિલીટ કરો",
+                                    onConfirm: () => deleteInvoice(inv.id),
+                                  });
                                 }}
-                                className="px-1.5 py-1 text-red-500 hover:text-red-700 text-xs"
+                                className="px-1.5 py-1 text-red-500 hover:text-red-700 text-xs cursor-pointer"
                                 title="ડીલીટ"
                               >
                                 <Trash2 className="h-3 w-3" />
@@ -2536,12 +2750,16 @@ export default function RseOsPage() {
                             </button>
                             {!isMemberSuper && (
                               <button
+                                type="button"
                                 onClick={() => {
-                                  if (confirm(`શું તમે ${member.name} નું ખાતું હટાવવા માંગો છો?`)) {
-                                    deleteStaff(member.id);
-                                  }
+                                  setConfirmDialog({
+                                    title: "સ્ટાફ ખાતું હટાવો?",
+                                    message: `શું તમે ખરેખર ${member.name} નું ખાતું સિસ્ટમમાંથી હટાવવા માંગો છો?`,
+                                    confirmLabel: "હા, હટાવો",
+                                    onConfirm: () => deleteStaff(member.id),
+                                  });
                                 }}
-                                className="p-1 rounded-lg text-red-500 hover:bg-red-50"
+                                className="p-1 rounded-lg text-red-500 hover:bg-red-50 cursor-pointer"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                               </button>
@@ -2696,76 +2914,175 @@ export default function RseOsPage() {
             </div>
           )}
 
-          {/* ── TAB 6: CLIENTS DIRECTORY ── */}
-          {effectiveAdminTab === "clients" && currentPerms.canViewClientsDirectory && (
-            <div className="apple-glass-card rounded-2xl p-5 space-y-4 animate-fadeIn">
-              <div className="flex items-center justify-between border-b border-[#E5E5EA] pb-3">
-                <div>
-                  <h3 className="text-sm font-bold text-[#1C1C1E]">
-                    ક્લાયન્ટ્સ ડિરેક્ટરી અને વ્હોટ્સએપ કનેક્ટ
-                  </h3>
-                  <p className="text-xs text-[#8E8E93]">
-                    સ્ટુડિયો, ફોટોગ્રાફર્સ અને ડેડિકેટેડ WhatsApp ગ્રુપ લિંક્સ
-                  </p>
-                </div>
-                <span className="text-xs font-mono font-bold px-3 py-1 rounded-xl bg-[#E5E5EA] text-[#3A3A3C]">
-                  {clients.length} ક્લાયન્ટ્સ
-                </span>
-              </div>
+          {/* ── TAB 6: CLIENTS DIRECTORY & LEDGER ── */}
+          {effectiveAdminTab === "clients" && currentPerms.canViewClientsDirectory && (() => {
+            const q = clientSearchQuery.trim().toLowerCase();
+            const filteredClients = clients.filter((c) => {
+              if (!q) return true;
+              return (
+                (c.studioName || "").toLowerCase().includes(q) ||
+                (c.contactPerson || "").toLowerCase().includes(q) ||
+                (c.phone || "").toLowerCase().includes(q) ||
+                (c.email || "").toLowerCase().includes(q)
+              );
+            });
+            const totalPendingAll = clients.reduce((sum, c) => sum + (c.totalPending || 0), 0);
 
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                {clients.map((c) => (
-                  <div
-                    key={c.id}
-                    className="p-4 rounded-xl border border-[#E5E5EA] bg-white space-y-2.5 shadow-sm"
-                  >
-                    <div className="flex justify-between items-start">
-                      <div>
-                        <h4 className="font-bold text-xs text-[#1C1C1E]">{c.studioName}</h4>
-                        <p className="text-2xs text-[#8E8E93]">{c.contactPerson}</p>
-                      </div>
-                      <span className="px-2 py-0.5 rounded-full bg-[#E5E5EA] text-[#3A3A3C] text-2xs font-semibold capitalize">
-                        {c.region}
+            return (
+              <div className="space-y-4">
+                {/* Clients Summary & Search Bar */}
+                <div className="bg-white rounded-2xl border border-[#E4E1DA] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-4">
+                    <div>
+                      <span className="text-[11px] text-[#6E6E73] font-medium block">કુલ ક્લાયન્ટ્સ / સ્ટુડિયો</span>
+                      <span className="text-lg font-extrabold text-[#1C1C1E] tabular-nums">
+                        {clients.length}
                       </span>
                     </div>
-
-                    <div className="text-2xs text-[#8E8E93] space-y-0.5">
-                      <p>ફોન: {c.phone}</p>
-                      <p>કુલ ઓર્ડર: {c.totalBookings} પ્રોજેક્ટ્સ</p>
-                      {c.preferredLutStyle && (
-                        <p className="text-[#6B2E4C] truncate">LUT: {c.preferredLutStyle}</p>
-                      )}
-                    </div>
-
-                    <div className="flex items-center justify-between pt-2 border-t border-[#E5E5EA] text-2xs">
-                      <a
-                        href={`https://wa.me/${(c.phone || "").replace(/\D/g, "")}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 font-bold hover:bg-emerald-100 flex items-center space-x-1"
-                      >
-                        <Phone className="h-3 w-3" />
-                        <span>WhatsApp Chat</span>
-                      </a>
-
-                      <button
-                        onClick={() =>
-                          setEditingClientWhatsApp({
-                            id: c.id,
-                            studioName: c.studioName,
-                            url: c.whatsappGroupUrl || "",
-                          })
-                        }
-                        className="text-[#6B2E4C] font-semibold hover:underline"
-                      >
-                        {c.whatsappGroupUrl ? "Edit Group Link" : "+ Add Group"}
-                      </button>
+                    <div className="h-7 w-px bg-[#E4E1DA]" />
+                    <div>
+                      <span className="text-[11px] text-[#6E6E73] font-medium block">કુલ બાકી ઉઘરાણી</span>
+                      <span className="text-lg font-extrabold text-[#6B2E4C] tabular-nums">
+                        ₹{totalPendingAll.toLocaleString("en-IN")}
+                      </span>
                     </div>
                   </div>
-                ))}
+
+                  <div className="relative w-full sm:w-72">
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#8E8E93] pointer-events-none" />
+                    <input
+                      type="text"
+                      value={clientSearchQuery}
+                      onChange={(e) => setClientSearchQuery(e.target.value)}
+                      placeholder="સ્ટુડિયો, કપલ કે ફોન નંબરથી શોધો…"
+                      className="w-full pl-8 pr-3 py-2 rounded-xl border border-[#D1D1D6] bg-[#FAF9F6] focus:bg-white text-xs focus:outline-none focus:border-[#6B2E4C]"
+                    />
+                  </div>
+                </div>
+
+                {filteredClients.length === 0 ? (
+                  <div className="bg-white rounded-2xl border border-[#E4E1DA] p-10 text-center space-y-2">
+                    <UserCheck className="h-8 w-8 text-[#D1D1D6] mx-auto" />
+                    <p className="text-sm font-bold text-[#1C1C1E]">
+                      {clients.length === 0 ? "હજુ કોઈ ક્લાયન્ટ્સ નથી" : "કોઈ ક્લાયન્ટ મળ્યો નથી"}
+                    </p>
+                    <p className="text-xs text-[#6E6E73]">
+                      જ્યારે પણ નવો સ્લોટ બુક થશે ત્યારે સ્ટુડિયો પ્રોફાઇલ આપમેળે અહીં ઉમેરાશે.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                    {filteredClients.map((c) => {
+                      const currencySymbol = c.region === "foreign" ? "$" : "₹";
+                      return (
+                        <div
+                          key={c.id}
+                          className="p-4 rounded-2xl border border-[#E4E1DA] bg-white space-y-3 shadow-2xs hover:border-[#6B2E4C]/30 transition-colors flex flex-col justify-between"
+                        >
+                          <div className="space-y-2.5">
+                            <div className="flex justify-between items-start gap-2">
+                              <div className="min-w-0">
+                                <h4 className="font-bold text-sm text-[#1C1C1E] truncate">
+                                  {c.studioName}
+                                </h4>
+                                <p className="text-xs text-[#6E6E73] truncate">{c.contactPerson}</p>
+                              </div>
+                              <span className="px-2 py-0.5 rounded-full bg-[#F3F1EC] text-[#3A3A3C] text-[11px] font-semibold capitalize shrink-0">
+                                {c.region === "foreign" ? "Foreign" : "India"}
+                              </span>
+                            </div>
+
+                            <div className="text-xs text-[#6E6E73] space-y-0.5 font-mono">
+                              <p>{c.phone || "ફોન નંબર નથી"}</p>
+                              {c.email && <p className="truncate font-sans">{c.email}</p>}
+                            </div>
+
+                            {/* Client Mini Ledger */}
+                            <div className="grid grid-cols-3 gap-1.5 bg-[#FAF9F6] p-2.5 rounded-xl border border-[#E4E1DA] text-center">
+                              <div>
+                                <span className="text-[10px] text-[#6E6E73] block">સ્લોટ્સ</span>
+                                <span className="text-xs font-extrabold text-[#1C1C1E] tabular-nums">
+                                  {c.totalBookings}
+                                </span>
+                              </div>
+                              <div>
+                                <span className="text-[10px] text-[#6E6E73] block">કુલ બિલ</span>
+                                <span className="text-xs font-bold text-[#1C1C1E] tabular-nums">
+                                  {currencySymbol}{(c.totalBilled || 0).toLocaleString("en-IN")}
+                                </span>
+                              </div>
+                              <div>
+                                <span className="text-[10px] text-[#6E6E73] block">બાકી</span>
+                                <span
+                                  className={`text-xs font-extrabold tabular-nums ${
+                                    (c.totalPending || 0) > 0 ? "text-[#6B2E4C]" : "text-emerald-700"
+                                  }`}
+                                >
+                                  {currencySymbol}{(c.totalPending || 0).toLocaleString("en-IN")}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="space-y-2 pt-2 border-t border-[#E4E1DA]">
+                            <div className="grid grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                onClick={() => openNewBookingForClient(c)}
+                                className="px-2.5 py-1.5 rounded-xl bg-[#6B2E4C] text-white text-[11px] font-bold hover:bg-[#58243E] transition-colors flex items-center justify-center space-x-1 cursor-pointer"
+                              >
+                                <Plus className="h-3 w-3" />
+                                <span>બીજો સ્લોટ</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSearchQuery(
+                                    c.studioName && c.studioName !== "ડાયરેક્ટ ક્લાયન્ટ"
+                                      ? c.studioName
+                                      : c.phone || c.contactPerson
+                                  );
+                                  setAdminTab("calendar");
+                                }}
+                                className="px-2.5 py-1.5 rounded-xl border border-[#D1D1D6] bg-white text-[#1C1C1E] text-[11px] font-semibold hover:bg-[#FAF9F6] transition-colors cursor-pointer"
+                              >
+                                સ્લોટ્સ જુઓ ({c.totalBookings})
+                              </button>
+                            </div>
+
+                            <div className="flex items-center justify-between text-[11px] pt-0.5">
+                              <a
+                                href={`https://wa.me/${(c.phone || "").replace(/\D/g, "")}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 font-bold hover:bg-emerald-100 flex items-center space-x-1"
+                              >
+                                <Phone className="h-3 w-3" />
+                                <span>WhatsApp</span>
+                              </a>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEditingClientWhatsApp({
+                                    id: c.id,
+                                    studioName: c.studioName,
+                                    url: c.whatsappGroupUrl || "",
+                                  })
+                                }
+                                className="text-[#6B2E4C] font-semibold hover:underline cursor-pointer"
+                              >
+                                {c.whatsappGroupUrl ? "Group Link સુધારો" : "+ Group Link"}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* ── TAB 7: SETTINGS & BACKUP ── */}
           {effectiveAdminTab === "settings" && currentPerms.canManageSettings && (
@@ -3138,11 +3455,46 @@ export default function RseOsPage() {
               </button>
             ) : null}
           </nav>
+            </div>
+          </div>
         </div>
       ) : (
         /* ─────────────────────────────────────────────────────────────
-            EMPLOYEE PERSONAL DESK (સ્મિત, રોહિત - Strict Role Isolation)
+            EMPLOYEE PERSONAL DESK (Strict Role Isolation)
         ───────────────────────────────────────────────────────────── */
+        <div className="flex-1 flex flex-col">
+          <header className="sticky top-0 z-30 bg-white/85 backdrop-blur-md border-b border-[#E5E5EA] px-4 sm:px-6 py-2.5">
+            <div className="max-w-4xl mx-auto flex items-center justify-between">
+              <div className="flex items-center space-x-3 pl-2 sm:pl-14">
+                <div className="h-8 w-8 rounded-xl bg-[#6B2E4C] text-white flex items-center justify-center font-black text-sm">
+                  R
+                </div>
+                <div>
+                  <span className="font-extrabold text-sm text-[#1C1C1E]">RSE | OS</span>
+                  <span className="block text-[11px] text-[#6E6E73]">{currentUser.name}</span>
+                </div>
+              </div>
+              <div className="flex items-center space-x-2">
+                <button
+                  type="button"
+                  onClick={handleManualSync}
+                  disabled={isSyncing}
+                  className="p-2 rounded-xl border border-[#D1D1D6] bg-white"
+                  aria-label="Sync"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 text-[#6B2E4C] ${isSyncing ? "animate-spin" : ""}`} />
+                </button>
+                <button
+                  type="button"
+                  onClick={logout}
+                  className="p-2 rounded-xl text-[#8E8E93] hover:text-red-600"
+                  aria-label="Logout"
+                >
+                  <LogOut className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          </header>
         <div className="flex-1 flex flex-col max-w-4xl w-full mx-auto p-4 sm:p-6 space-y-4">
           {/* Employee Welcome & Status Banner */}
           <div className="apple-glass-card p-5 rounded-3xl bg-white flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-md">
@@ -3483,6 +3835,7 @@ export default function RseOsPage() {
             </div>
           )}
         </div>
+        </div>
       )}
 
       {/* ─────────────────────────────────────────────────────────────
@@ -3761,9 +4114,10 @@ export default function RseOsPage() {
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-xl bg-[#6B2E4C] text-white font-bold text-xs hover:bg-[#58243E] transition shadow-md active:scale-95 flex items-center space-x-1.5"
+                  disabled={isSubmittingBooking}
+                  className="px-5 py-2 rounded-xl bg-[#6B2E4C] text-white font-bold text-xs hover:bg-[#58243E] disabled:opacity-70 transition-colors shadow-md flex items-center space-x-1.5 cursor-pointer"
                 >
-                  <span>✓ સ્લોટ બુકિંગ સેવ કરો</span>
+                  <span>{isSubmittingBooking ? "સેવ થઈ રહ્યું છે…" : "✓ સ્લોટ બુકિંગ સેવ કરો"}</span>
                 </button>
               </div>
             </form>
@@ -3956,12 +4310,12 @@ export default function RseOsPage() {
                 </div>
                 <div>
                   <label className="block text-2xs font-bold text-[#8E8E93] uppercase mb-1">
-                    પાસવર્ડ *
+                    નવો પાસવર્ડ (બદલવો હોય તો જ લખો)
                   </label>
                   <input
                     type="text"
-                    required
                     value={editingStaffMember.password}
+                    placeholder="વર્તમાન પાસવર્ડ સુરક્ષિત…"
                     onChange={(e) =>
                       setEditingStaffMember({ ...editingStaffMember, password: e.target.value })
                     }
@@ -6146,6 +6500,42 @@ export default function RseOsPage() {
                   </div>
                 </div>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: NATIVE APPLE CONFIRMATION DIALOG */}
+      {confirmDialog && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/45 backdrop-blur-sm p-4">
+          <div className="w-full max-w-sm rounded-3xl bg-white p-6 shadow-2xl border border-[#E4E1DA] space-y-4">
+            <div className="flex items-start space-x-3">
+              <div className="h-10 w-10 rounded-2xl bg-red-50 text-red-600 flex items-center justify-center shrink-0">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-sm font-bold text-[#1C1C1E]">{confirmDialog.title}</h3>
+                <p className="text-xs text-[#6E6E73] leading-relaxed">{confirmDialog.message}</p>
+              </div>
+            </div>
+            <div className="flex justify-end space-x-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDialog(null)}
+                className="px-4 py-2 rounded-xl border border-[#D1D1D6] text-xs font-semibold text-[#1C1C1E] hover:bg-[#FAF9F6] cursor-pointer"
+              >
+                રદ્દ કરો
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  confirmDialog.onConfirm();
+                  setConfirmDialog(null);
+                }}
+                className="px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-700 cursor-pointer"
+              >
+                {confirmDialog.confirmLabel || "Confirm"}
+              </button>
             </div>
           </div>
         </div>

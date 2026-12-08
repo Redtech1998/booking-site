@@ -42,7 +42,9 @@ export function middleware(req: NextRequest) {
       pathname.startsWith("/api/staff") ||
       pathname.startsWith("/api/invoices") ||
       pathname.startsWith("/api/clients") ||
-      pathname.startsWith("/api/attendance")
+      pathname.startsWith("/api/attendance") ||
+      pathname.startsWith("/api/leaves") ||
+      pathname.startsWith("/api/studio-settings")
     ) {
       return new NextResponse(
         JSON.stringify({ error: "Access denied. Internal studio endpoint." }),

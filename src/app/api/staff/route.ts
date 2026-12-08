@@ -57,7 +57,11 @@ export async function OPTIONS() {
   });
 }
 
-// GET /api/staff -> returns all staff members with salaries from MongoDB Atlas
+function sanitizeStaff(staffList: StaffMember[]): StaffMember[] {
+  return staffList.map((s) => ({ ...s, password: "" }));
+}
+
+// GET /api/staff -> returns all staff members with salaries from MongoDB Atlas (passwords stripped)
 export async function GET() {
   if (isMongoConfigured()) {
     try {
@@ -70,7 +74,7 @@ export async function GET() {
       if (mongoStaff && Array.isArray(mongoStaff) && mongoStaff.length > 0) {
         saveStaff(mongoStaff);
         return NextResponse.json(
-          { staff: mongoStaff, count: mongoStaff.length, source: "mongodb" },
+          { staff: sanitizeStaff(mongoStaff), count: mongoStaff.length, source: "mongodb" },
           { headers: CORS_HEADERS }
         );
       }
@@ -79,7 +83,7 @@ export async function GET() {
 
   const local = loadStoredStaff();
   return NextResponse.json(
-    { staff: local, count: local.length, source: "local" },
+    { staff: sanitizeStaff(local), count: local.length, source: "local" },
     { headers: CORS_HEADERS }
   );
 }
@@ -101,13 +105,28 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true, count: body.length, savedToMongo }, { headers: CORS_HEADERS });
     }
 
-    const member: StaffMember = body;
-    if (!member || !member.id || !member.name) {
+    const rawMember: StaffMember = body;
+    if (!rawMember || !rawMember.id || !rawMember.name) {
       return NextResponse.json(
         { error: "Invalid staff member. ID and name required." },
         { status: 400, headers: CORS_HEADERS }
       );
     }
+
+    // Preserve existing password when admin edits profile/permissions without typing a new password
+    const current = loadStoredStaff();
+    const existingLocal = current.find((s) => s.id === rawMember.id);
+    const existingMongoList = isMongoConfigured() ? await fetchStaffFromMongo() : null;
+    const existingMongo = existingMongoList?.find((s) => s.id === rawMember.id);
+    const preservedPassword =
+      rawMember.password && rawMember.password.trim().length > 0
+        ? rawMember.password.trim()
+        : existingMongo?.password || existingLocal?.password || "";
+
+    const member: StaffMember = {
+      ...rawMember,
+      password: preservedPassword,
+    };
 
     let savedToMongo = false;
     if (isMongoConfigured()) {
@@ -116,7 +135,6 @@ export async function POST(req: NextRequest) {
       } catch (_) {}
     }
 
-    const current = loadStoredStaff();
     const idx = current.findIndex((s) => s.id === member.id);
     if (idx >= 0) {
       current[idx] = member;
@@ -126,7 +144,7 @@ export async function POST(req: NextRequest) {
     saveStaff(current);
 
     return NextResponse.json(
-      { success: true, member, savedToMongo },
+      { success: true, member: { ...member, password: "" }, savedToMongo },
       { status: 200, headers: CORS_HEADERS }
     );
   } catch (err: any) {

@@ -25,6 +25,7 @@ import {
   StudioHoliday,
 } from "@/data/servicesData";
 import { generateBookingCode } from "@/lib/bookingCode";
+import { reconcileClientsFromBookings } from "@/lib/clientSync";
 
 interface AppState {
   // Auth
@@ -232,7 +233,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
       } catch (_) {}
 
-      // 4. Clients Sync (MongoDB Atlas)
+      // 4. Clients Sync (MongoDB Atlas + automatic booking reconciliation)
       try {
         const res = await fetch("/api/clients", { cache: "no-store" });
         if (res.ok) {
@@ -250,6 +251,38 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           const data = await res.json();
           if (data && Array.isArray(data.attendance)) {
             setAttendance(data.attendance);
+          }
+        }
+      } catch (_) {}
+
+      // 6. Leave Requests Sync (MongoDB Atlas)
+      try {
+        const res = await fetch("/api/leaves", { cache: "no-store" });
+        if (res.ok) {
+          const data = await res.json();
+          if (data && Array.isArray(data.leaves)) {
+            setLeaveRequests(data.leaves);
+          }
+        }
+      } catch (_) {}
+
+      // 7. Studio Settings Sync (Service Prices & Holidays from MongoDB Atlas)
+      try {
+        const res = await fetch("/api/studio-settings", { cache: "no-store" });
+        if (res.ok) {
+          const data = await res.json();
+          const st = data?.settings;
+          if (st?.servicePrices && typeof st.servicePrices === "object") {
+            setServices(
+              ALL_SERVICES.map((srv) =>
+                typeof st.servicePrices[srv.id] === "number"
+                  ? { ...srv, basePriceINR: st.servicePrices[srv.id] }
+                  : srv
+              )
+            );
+          }
+          if (Array.isArray(st?.holidays) && st.holidays.length > 0) {
+            setHolidays(st.holidays);
           }
         }
       } catch (_) {}
@@ -450,6 +483,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         createdAt: new Date().toISOString(),
       };
       setLeaveRequests((prev) => [newLeave, ...prev]);
+      if (typeof window !== "undefined") {
+        fetch("/api/leaves", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(newLeave),
+        }).catch(() => {});
+      }
       return newLeave;
     },
     [staff]
@@ -458,11 +498,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const updateLeaveStatus = useCallback(
     (id: string, status: "approved" | "rejected", adminComment?: string) => {
       setLeaveRequests((prev) =>
-        prev.map((l) =>
-          l.id === id
-            ? { ...l, status, adminComment, reviewedAt: new Date().toISOString() }
-            : l
-        )
+        prev.map((l) => {
+          if (l.id !== id) return l;
+          const updated = { ...l, status, adminComment, reviewedAt: new Date().toISOString() };
+          if (typeof window !== "undefined") {
+            fetch("/api/leaves", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(updated),
+            }).catch(() => {});
+          }
+          return updated;
+        })
       );
     },
     []
@@ -662,48 +709,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [clients]
   );
 
-  // Sync client profile
-  const syncClientDirectory = (booking: Booking) => {
+  // Sync client profile locally and persist to MongoDB via /api/clients
+  const syncClientDirectory = (booking: Booking, nextBookings: Booking[]) => {
     setClients((prev) => {
-      const cleanPhone = booking.phone.replace(/\D/g, "");
-      const existing = prev.find((c) => c.phone.replace(/\D/g, "") === cleanPhone);
-
-      if (existing) {
-        return prev.map((c) =>
-          c.id === existing.id
-            ? {
-                ...c,
-                totalBookings: c.totalBookings + 1,
-                totalBilled: c.totalBilled + booking.pricing.totalAmount,
-                totalPaid: c.totalPaid + (booking.pricing.advancePaid ? booking.pricing.advanceAmount : 0),
-                totalPending:
-                  c.totalPending +
-                  (booking.pricing.totalAmount - (booking.pricing.advancePaid ? booking.pricing.advanceAmount : 0)),
-                lastActive: new Date().toISOString(),
-              }
-            : c
-        );
+      const reconciled = reconcileClientsFromBookings(nextBookings, prev);
+      const changed = reconciled.find((c) => {
+        const phoneKey = (booking.phone || "").replace(/\D/g, "").slice(-10);
+        const cKey = (c.phone || "").replace(/\D/g, "").slice(-10);
+        return (phoneKey && cKey === phoneKey) || c.studioName === booking.studioOrClient;
+      });
+      if (changed && typeof window !== "undefined") {
+        fetch("/api/clients", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(changed),
+        }).catch(() => {});
       }
-
-      const newClient: Client = {
-        id: `c_${Date.now()}`,
-        studioName: booking.studioOrClient,
-        contactPerson: booking.contactPerson || booking.studioOrClient,
-        phone: booking.phone,
-        email: booking.email,
-        region: booking.region,
-        customerType: "new",
-        country: booking.country,
-        city: booking.city,
-        whatsappGroupUrl: booking.whatsappGroupUrl,
-        totalBookings: 1,
-        totalBilled: booking.pricing.totalAmount,
-        totalPaid: booking.pricing.advancePaid ? booking.pricing.advanceAmount : 0,
-        totalPending: booking.pricing.totalAmount - (booking.pricing.advancePaid ? booking.pricing.advanceAmount : 0),
-        createdAt: new Date().toISOString(),
-        lastActive: new Date().toISOString(),
-      };
-      return [newClient, ...prev];
+      return reconciled;
     });
   };
 
@@ -718,10 +740,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         createdAt: new Date().toISOString(),
       };
 
-      setBookings((prev) => [newBooking, ...prev]);
-      syncClientDirectory(newBooking);
+      const nextBookings = [newBooking, ...bookings];
+      setBookings(nextBookings);
+      syncClientDirectory(newBooking, nextBookings);
 
-      // Sync immediately to server API
+      // Sync immediately to server API (also reconciles client in MongoDB)
       if (typeof window !== "undefined") {
         fetch("/api/bookings", {
           method: "POST",
@@ -897,13 +920,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [bookings]
   );
 
-  // Manual / On-Demand Sync with live book.rsegnr.in
+  // Manual / On-Demand Sync with live book.rsegnr.in + Clients reconciliation
   const syncLiveBookings = useCallback(async () => {
     setIsSyncing(true);
     try {
-      const res = await fetch("/api/bookings", { cache: "no-store" });
-      if (res.ok) {
-        const data = await res.json();
+      const [bRes, cRes] = await Promise.all([
+        fetch("/api/bookings", { cache: "no-store" }),
+        fetch("/api/clients", { cache: "no-store" }),
+      ]);
+      if (cRes.ok) {
+        const cData = await cRes.json();
+        if (Array.isArray(cData?.clients)) {
+          setClients(cData.clients);
+        }
+      }
+      if (bRes.ok) {
+        const data = await bRes.json();
         if (data?.bookings && Array.isArray(data.bookings)) {
           setBookings(data.bookings);
           setLastSyncedAt(new Date());
@@ -919,33 +951,78 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  // Update Client WhatsApp Group Link
+  // Update Client WhatsApp Group Link (Persisted to MongoDB via /api/clients)
   const updateClientWhatsAppGroup = useCallback(
     (clientId: string, groupUrl: string) => {
       setClients((prev) =>
-        prev.map((c) => (c.id === clientId ? { ...c, whatsappGroupUrl: groupUrl } : c))
+        prev.map((c) => {
+          if (c.id !== clientId) return c;
+          const updated = { ...c, whatsappGroupUrl: groupUrl };
+          if (typeof window !== "undefined") {
+            fetch("/api/clients", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(updated),
+            }).catch(() => {});
+          }
+          return updated;
+        })
       );
     },
     []
   );
 
-  // Update Service Price
+  // Update Service Price (Persisted to MongoDB via /api/studio-settings)
   const updateServicePrice = useCallback(
     (serviceId: string, newPriceINR: number) => {
-      setServices((prev) =>
-        prev.map((s) => (s.id === serviceId ? { ...s, basePriceINR: newPriceINR } : s))
-      );
+      setServices((prev) => {
+        const next = prev.map((s) =>
+          s.id === serviceId ? { ...s, basePriceINR: newPriceINR } : s
+        );
+        const priceMap: Record<string, number> = {};
+        for (const s of next) {
+          if (typeof s.basePriceINR === "number") priceMap[s.id] = s.basePriceINR;
+        }
+        if (typeof window !== "undefined") {
+          fetch("/api/studio-settings", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ servicePrices: priceMap }),
+          }).catch(() => {});
+        }
+        return next;
+      });
     },
     []
   );
 
-  // Add / Remove Holidays
+  // Add / Remove Holidays (Persisted to MongoDB via /api/studio-settings)
   const addHoliday = useCallback((holiday: StudioHoliday) => {
-    setHolidays((prev) => [...prev.filter((h) => h.date !== holiday.date), holiday]);
+    setHolidays((prev) => {
+      const next = [...prev.filter((h) => h.date !== holiday.date), holiday];
+      if (typeof window !== "undefined") {
+        fetch("/api/studio-settings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ holidays: next }),
+        }).catch(() => {});
+      }
+      return next;
+    });
   }, []);
 
   const removeHoliday = useCallback((date: string) => {
-    setHolidays((prev) => prev.filter((h) => h.date !== date));
+    setHolidays((prev) => {
+      const next = prev.filter((h) => h.date !== date);
+      if (typeof window !== "undefined") {
+        fetch("/api/studio-settings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ holidays: next }),
+        }).catch(() => {});
+      }
+      return next;
+    });
   }, []);
 
   // Permanent Invoices Archive Handlers (MongoDB Atlas synced)

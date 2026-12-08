@@ -7,7 +7,9 @@ import {
   isMongoConfigured,
   fetchClientsFromMongo,
   saveClientToMongo,
+  fetchBookingsFromMongo,
 } from "@/lib/mongodb";
+import { reconcileClientsFromBookings } from "@/lib/clientSync";
 
 const DATA_FILE = path.join(process.cwd(), "src/data/clients-live.json");
 const TMP_FILE = "/tmp/rse_clients_live.json";
@@ -55,15 +57,30 @@ export async function OPTIONS() {
   });
 }
 
-// GET /api/clients -> returns all permanent client records from MongoDB Atlas
+// GET /api/clients -> returns permanent client records reconciled automatically from all bookings
 export async function GET() {
   if (isMongoConfigured()) {
     try {
-      const mongoClients = await fetchClientsFromMongo();
-      if (mongoClients && Array.isArray(mongoClients) && mongoClients.length > 0) {
-        saveClients(mongoClients);
+      const [mongoClients, mongoBookings] = await Promise.all([
+        fetchClientsFromMongo(),
+        fetchBookingsFromMongo(),
+      ]);
+      const baseClients = Array.isArray(mongoClients) ? mongoClients : [];
+      const bookingsList = Array.isArray(mongoBookings) ? mongoBookings : [];
+      const reconciled =
+        bookingsList.length > 0
+          ? reconcileClientsFromBookings(bookingsList, baseClients)
+          : baseClients;
+
+      // Persist newly reconciled clients back to MongoDB if any new studio/client was derived from bookings
+      if (reconciled.length > baseClients.length) {
+        await Promise.allSettled(reconciled.map((c) => saveClientToMongo(c)));
+      }
+
+      if (reconciled.length > 0) {
+        saveClients(reconciled);
         return NextResponse.json(
-          { clients: mongoClients, count: mongoClients.length, source: "mongodb" },
+          { clients: reconciled, count: reconciled.length, source: "mongodb" },
           { headers: CORS_HEADERS }
         );
       }
