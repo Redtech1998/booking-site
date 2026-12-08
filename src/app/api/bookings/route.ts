@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { SEED_BOOKINGS } from "@/data/seed";
 import { Booking } from "@/types";
 import { generateBookingCode } from "@/lib/bookingCode";
+import { STUDIO_CONFIG } from "@/data/servicesData";
+import { isAuthorizedStudioRequest } from "@/lib/studioAuth";
 import fs from "fs";
 import path from "path";
 import {
@@ -69,8 +71,16 @@ export async function OPTIONS() {
   });
 }
 
-// GET /api/bookings -> returns all synchronized bookings with automatic 2-way cloud sync
+// GET /api/bookings -> returns all synchronized bookings (Studio OS / authorized sync only)
 export async function GET(req: NextRequest) {
+  const syncHeader = req.headers.get("x-rse-studio-sync") === "rse_studio_keyur";
+  if (!isAuthorizedStudioRequest(req) && !syncHeader) {
+    return NextResponse.json(
+      { success: false, error: "Access denied. Use /api/availability for public slot checks." },
+      { status: 403, headers: CORS_HEADERS }
+    );
+  }
+
   const host = req.headers.get("host") || "";
   const isLocalServer = !host.includes("book.rsegnr.in");
 
@@ -83,6 +93,7 @@ export async function GET(req: NextRequest) {
       const res = await fetch(REMOTE_BOOKINGS_URL, {
         signal: controller.signal,
         cache: "no-store",
+        headers: { "x-rse-studio-sync": "rse_studio_keyur" },
       });
       clearTimeout(timeoutId);
 
@@ -216,11 +227,65 @@ export async function POST(req: NextRequest) {
     let updatedList = [...current];
 
     if (exists) {
+      if (!isAuthorizedStudioRequest(req)) {
+        return NextResponse.json(
+          { success: false, error: "Unauthorized booking update." },
+          { status: 403, headers: CORS_HEADERS }
+        );
+      }
       finalBooking = { ...exists, ...body };
       updatedList = updatedList.map((b) =>
         b.id === exists.id ? finalBooking : b
       );
     } else {
+      // Basic payload validation for new bookings
+      if (!body.studioOrClient || !body.phone || !body.slotDate) {
+        return NextResponse.json(
+          { success: false, error: "Missing required booking fields (studio, phone, or slotDate)." },
+          { status: 400, headers: CORS_HEADERS }
+        );
+      }
+
+      // Server-side slot capacity validation for public website bookings
+      if (body.source === "website") {
+        const targetStart = new Date(`${body.slotDate}T00:00:00`);
+        if (isNaN(targetStart.getTime()) || targetStart.getDay() === 0) {
+          return NextResponse.json(
+            { success: false, error: "Selected slot date is invalid or studio is closed on Sunday." },
+            { status: 400, headers: CORS_HEADERS }
+          );
+        }
+
+        let occupiedOnDate = 0;
+        for (const b of current) {
+          if (
+            !b.slotDate ||
+            b.status === "delivered_done" ||
+            b.status === "preview_sent" ||
+            b.status === "in_client_review"
+          ) {
+            continue;
+          }
+          const bStart = new Date(`${b.slotDate}T00:00:00`);
+          const dur = Math.max(1, Math.ceil((b.editorDays || 1) + (b.delayDays || 0)));
+          const bEnd = new Date(bStart);
+          bEnd.setDate(bStart.getDate() + dur - 1);
+          if (targetStart >= bStart && targetStart <= bEnd) {
+            occupiedOnDate += 1;
+          }
+        }
+
+        if (occupiedOnDate >= STUDIO_CONFIG.DAILY_MAX_SLOTS) {
+          return NextResponse.json(
+            {
+              success: false,
+              error: `Selected slot (${body.slotDate}) just reached full studio capacity. Please choose the next available date.`,
+            },
+            { status: 409, headers: CORS_HEADERS }
+          );
+        }
+      }
+
       // For a new booking, ensure code is uniquely generated in RSE/<MONTH>/<SEQ> format
       let assignedCode = body.code;
       const isCodeTaken =
@@ -243,18 +308,17 @@ export async function POST(req: NextRequest) {
 
     saveBookings(updatedList);
 
-    // Save to MongoDB & keep Clients directory reconciled automatically
+    // Save to MongoDB (await to guarantee persistence before serverless freeze) & reconcile clients
     if (isMongoConfigured()) {
-      saveBookingToMongo(finalBooking).catch(() => {});
-      fetchClientsFromMongo()
-        .then((existingClients) => {
-          const reconciled = reconcileClientsFromBookings(
-            updatedList,
-            existingClients || []
-          );
-          return Promise.allSettled(reconciled.map((c) => saveClientToMongo(c)));
-        })
-        .catch(() => {});
+      await saveBookingToMongo(finalBooking);
+      try {
+        const existingClients = await fetchClientsFromMongo();
+        const reconciled = reconcileClientsFromBookings(
+          updatedList,
+          existingClients || []
+        );
+        await Promise.allSettled(reconciled.map((c) => saveClientToMongo(c)));
+      } catch (_) {}
     }
 
     // Forward to remote live website if local
@@ -284,8 +348,14 @@ export async function POST(req: NextRequest) {
   }
 }
 
-// DELETE /api/bookings?id=<id> -> deletes a booking by id
+// DELETE /api/bookings?id=<id> -> deletes a booking by id (Studio OS only)
 export async function DELETE(req: NextRequest) {
+  if (!isAuthorizedStudioRequest(req)) {
+    return NextResponse.json(
+      { success: false, error: "Unauthorized delete request." },
+      { status: 403, headers: CORS_HEADERS }
+    );
+  }
   try {
     const { searchParams } = new URL(req.url);
     const id = searchParams.get("id");
@@ -301,7 +371,7 @@ export async function DELETE(req: NextRequest) {
     saveBookings(updatedList);
 
     if (isMongoConfigured()) {
-      deleteBookingFromMongo(id).catch(() => {});
+      await deleteBookingFromMongo(id);
     }
 
     return NextResponse.json(

@@ -2,7 +2,10 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import Link from "next/link";
+import Image from "next/image";
 import { useApp } from "@/context/AppContext";
+import TrackerModal from "@/components/book/TrackerModal";
+import BookingConfirmation from "@/components/book/BookingConfirmation";
 import {
   FOREIGN_SERVICES,
   INDIAN_SERVICES,
@@ -63,13 +66,30 @@ const RSE_GOOGLE_MAPS_URL = "https://maps.google.com/?cid=17962468400633901627";
 
 export default function BookingPortalPage() {
   const {
-    addBooking,
+    addBookingSynced,
     getSlotAvailability,
     calculateDeliveryDate,
     findClientByPhone,
     findNextAvailableSlot,
-    bookings,
+    publicActiveEditsCount,
+    availabilityLoaded,
   } = useApp();
+
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  const formatDisplayDate = (ymd: string): string => {
+    if (!ymd || ymd === "-") return "-";
+    const d = new Date(`${ymd}T00:00:00`);
+    if (isNaN(d.getTime())) return ymd;
+    return d.toLocaleDateString("en-IN", {
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+    });
+  };
 
   // Wizard Steps:
   // Step 1: Select Date (Interactive Visual Calendar First)
@@ -85,9 +105,6 @@ export default function BookingPortalPage() {
     return new Date(now.getFullYear(), now.getMonth(), 1);
   });
 
-  // 03) Offer Popup State
-  const [showOfferPopup, setShowOfferPopup] = useState<boolean>(true);
-
   const toLocalYmd = (d: Date) =>
     `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
@@ -100,13 +117,12 @@ export default function BookingPortalPage() {
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
   });
 
-  // Guard to ensure initial slot auto-selection runs strictly ONCE on mount
-  // and NEVER overwrites the user's manual date/month selection during polling or background re-renders.
+  // Guard to ensure initial slot auto-selection runs strictly ONCE after availability loads
   const initialSlotInitialized = useRef<boolean>(false);
 
-  // Automatically find and select the earliest available live slot on load (strictly once)
+  // Automatically find and select the earliest available live slot once server availability is loaded
   useEffect(() => {
-    if (initialSlotInitialized.current) return;
+    if (!availabilityLoaded || initialSlotInitialized.current) return;
     try {
       const todayYmd = toLocalYmd(new Date());
       const nextAvail = findNextAvailableSlot(todayYmd, 2);
@@ -120,7 +136,7 @@ export default function BookingPortalPage() {
       }
     } catch (_) {}
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [availabilityLoaded]);
 
   // Auto-scroll and auto-reframe smooth animation to top of wizard on step change
   useEffect(() => {
@@ -194,19 +210,31 @@ export default function BookingPortalPage() {
 
   // Submission Status
   const [confirmedBooking, setConfirmedBooking] = useState<Booking | null>(null);
+  const [emailWarning, setEmailWarning] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
-  // Private Tracker Modal
+  // Private Tracker & Offer Modals
   const [showTrackerModal, setShowTrackerModal] = useState<boolean>(false);
-  const [trackerQuery, setTrackerQuery] = useState<string>("");
-  const [trackedBooking, setTrackedBooking] = useState<Booking | null>(null);
+  const [showOfferPopup, setShowOfferPopup] = useState<boolean>(false);
 
-  // Check offer dismissal & restore draft on mount
+  const dismissOffer = () => {
+    setShowOfferPopup(false);
+    try {
+      sessionStorage.setItem("rse_offer_dismissed", "true");
+    } catch (_) {}
+  };
+
+  // Restore draft & last confirmed booking on mount
   useEffect(() => {
     try {
-      const dismissed = sessionStorage.getItem("rse_offer_dismissed");
-      if (dismissed) setShowOfferPopup(false);
+      if (sessionStorage.getItem("rse_offer_dismissed") !== "true") {
+        setShowOfferPopup(true);
+      }
+      const savedConfirmed = sessionStorage.getItem("rse_confirmed_booking");
+      if (savedConfirmed) {
+        setConfirmedBooking(JSON.parse(savedConfirmed));
+      }
 
       const savedDraft = sessionStorage.getItem("rse_booking_draft");
       if (savedDraft) {
@@ -221,10 +249,10 @@ export default function BookingPortalPage() {
     } catch (_) {}
   }, []);
 
-  // Auto-save draft on input change
+  // Auto-save draft on input change (clear when all empty)
   useEffect(() => {
     try {
-      if (studioName || contactPerson || coupleNames || whatsappNumber || clientEmail) {
+      if (studioName || contactPerson || coupleNames || whatsappNumber || clientEmail || city) {
         sessionStorage.setItem(
           "rse_booking_draft",
           JSON.stringify({
@@ -236,16 +264,11 @@ export default function BookingPortalPage() {
             city,
           })
         );
+      } else {
+        sessionStorage.removeItem("rse_booking_draft");
       }
     } catch (_) {}
   }, [studioName, contactPerson, coupleNames, whatsappNumber, clientEmail, city]);
-
-  const dismissOffer = () => {
-    setShowOfferPopup(false);
-    try {
-      sessionStorage.setItem("rse_offer_dismissed", "true");
-    } catch (_) {}
-  };
 
   // Services according to selected region (empty if no region chosen yet)
   const availableServices =
@@ -314,7 +337,12 @@ export default function BookingPortalPage() {
       } else {
         setCustomerType("new");
         setAutoDetectNotice(null);
+        setSavedWhatsAppGroupUrl(null);
       }
+    } else {
+      setCustomerType("new");
+      setAutoDetectNotice(null);
+      setSavedWhatsAppGroupUrl(null);
     }
   };
 
@@ -343,9 +371,33 @@ export default function BookingPortalPage() {
     e.preventDefault();
     if (isSubmitting) return;
     setSubmitError(null);
+    setEmailWarning(null);
 
-    if (!studioName.trim() || !contactPerson.trim() || !whatsappNumber.trim()) {
-      setSubmitError("Please fill all required studio, contact person, and phone fields.");
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    const rawDigits = whatsappNumber.replace(/\D/g, "");
+
+    if (
+      !studioName.trim() ||
+      !contactPerson.trim() ||
+      !coupleNames.trim() ||
+      !city.trim() ||
+      rawDigits.length < 7 ||
+      !emailRegex.test(clientEmail.trim())
+    ) {
+      setSubmitError(
+        "Please fill all required Studio, Contact Person, Couple/Project, City, valid WhatsApp Phone, and Email fields."
+      );
+      return;
+    }
+
+    if (
+      region !== "foreign" &&
+      dataDeliveryMethod === "courier" &&
+      hddTiming === "ready" &&
+      hddMethod === "courier" &&
+      (!courierName.trim() || !docketNumber.trim() || !dispatchDate.trim())
+    ) {
+      setSubmitError("Please enter Courier Partner, Docket/AWB number, and Dispatch Date.");
       return;
     }
 
@@ -366,24 +418,18 @@ export default function BookingPortalPage() {
 
       const packageNames = selectedServicesList.map((s) => s.name);
       const combinedPackageTitle = packageNames.join(" + ");
-      const totalBasePrice = selectedServicesList.reduce(
-        (acc, s) => acc + (s.basePriceINR || 0),
-        0
-      );
-      const advanceAmount = Math.round(totalBasePrice * 0.5);
-      const finalAmount = totalBasePrice - advanceAmount;
 
-      const newBooking = addBooking({
+      const savedBooking = await addBookingSynced({
         source: "website",
         region: region || "indian",
         customerType,
-        coupleNames: coupleNames.trim() || `${studioName} Wedding Film`,
+        coupleNames: coupleNames.trim(),
         studioOrClient: studioName.trim(),
         contactPerson: contactPerson.trim(),
         phone: normalizedPhone || whatsappNumber.trim(),
-        email: clientEmail.trim() || `${cleanDigits || whatsappNumber.replace(/\D/g, "")}@rseclient.in`,
+        email: clientEmail.trim(),
         country,
-        city,
+        city: city.trim(),
         whatsappGroupUrl: savedWhatsAppGroupUrl || undefined,
         eventDate: selectedDate,
         slotDate: selectedDate,
@@ -403,13 +449,13 @@ export default function BookingPortalPage() {
                 : "Courier Delivery (Advance Booking - Will ship before slot)"
               : hddMethod === "porter_local"
               ? `Porter / Local Drop: ${porterDriverPhone || "Scheduled"}`
-              : courierName || "Courier Express"
+              : courierName.trim()
             : undefined,
         docketNumber:
           dataDeliveryMethod === "courier"
             ? hddTiming === "future"
               ? "Will share on WhatsApp before cut-off"
-              : docketNumber || "In Transit / Dispatched"
+              : docketNumber.trim()
             : undefined,
         dispatchDate:
           dataDeliveryMethod === "courier"
@@ -420,18 +466,18 @@ export default function BookingPortalPage() {
         onlineDriveLink:
           foreignOnlineOption === "request_rse_link"
             ? "RSE Dedicated Cloud Upload Link Requested"
-            : onlineDriveLink || undefined,
+            : onlineDriveLink.trim() || undefined,
         rseDriveRequested: foreignOnlineOption === "request_rse_link",
         rawLink:
           dataDeliveryMethod === "online"
             ? foreignOnlineOption === "request_rse_link"
               ? "RSE High-Speed Upload Link Requested"
-              : onlineDriveLink || "https://drive.google.com/sample"
+              : onlineDriveLink.trim() || "https://drive.google.com/sample"
             : hddTiming === "future"
             ? `Physical HDD (Advance Booking - ${hddMethod === "porter_local" ? "Porter Drop" : "Courier"})`
             : hddMethod === "porter_local"
             ? `Porter / Local Hand Delivery (${porterDriverPhone || "Ahmedabad"})`
-            : `Courier: ${courierName || "Express"} #${docketNumber || "In Transit"}`,
+            : `Courier: ${courierName.trim()} #${docketNumber.trim()}`,
         cameraProfile: cameraProfile || undefined,
         songPreference:
           songOption === "rse_choice"
@@ -440,8 +486,8 @@ export default function BookingPortalPage() {
             ? `Custom Song Link: ${songLink}`
             : "Share songs via WhatsApp Studio Group",
         notes: projectNotes,
-        ndaAccepted: region === "foreign" ? true : undefined,
-        ndaAcceptedAt: region === "foreign" ? new Date().toISOString() : undefined,
+        ndaAccepted: true,
+        ndaAcceptedAt: new Date().toISOString(),
         pricing: {
           totalAmount: 0,
           advanceAmount: 0,
@@ -453,38 +499,51 @@ export default function BookingPortalPage() {
         status: "new_deposit_pending",
       });
 
-      setConfirmedBooking(newBooking);
-
-      // Call Zoho Confirmation API in background (No pricing sent - purely production slot details)
+      setConfirmedBooking(savedBooking);
       try {
-        await fetch("/api/send-confirmation", {
+        sessionStorage.setItem("rse_confirmed_booking", JSON.stringify(savedBooking));
+        sessionStorage.removeItem("rse_booking_draft");
+      } catch (_) {}
+
+      // Call Zoho Confirmation API with authoritative server bookingCode
+      try {
+        const emailRes = await fetch("/api/send-confirmation", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            bookingCode: newBooking.code,
-            clientEmail: newBooking.email,
-            clientName: newBooking.coupleNames,
-            studioName: newBooking.studioOrClient,
-            contactPerson: newBooking.contactPerson,
-            phone: newBooking.phone,
-            city: newBooking.city,
-            country: newBooking.country,
-            slotDate: newBooking.slotDate,
-            deliveryDate: newBooking.deliveryDate,
+            bookingCode: savedBooking.code,
+            clientEmail: savedBooking.email,
+            clientName: savedBooking.coupleNames,
+            studioName: savedBooking.studioOrClient,
+            contactPerson: savedBooking.contactPerson,
+            phone: savedBooking.phone,
+            city: savedBooking.city,
+            country: savedBooking.country,
+            slotDate: savedBooking.slotDate,
+            deliveryDate: savedBooking.deliveryDate,
             clientDays: totalCombinedClientDays,
-            packageName: newBooking.packageType,
-            region: newBooking.region,
-            deliveryMethod: newBooking.deliveryMethod,
-            courierName: newBooking.courierName,
-            docketNumber: newBooking.docketNumber,
-            rawLink: newBooking.rawLink,
-            cameraProfile: newBooking.cameraProfile,
-            songPreference: newBooking.songPreference,
-            notes: newBooking.notes,
-            ndaAccepted: newBooking.ndaAccepted,
+            packageName: savedBooking.packageType,
+            region: savedBooking.region,
+            deliveryMethod: savedBooking.deliveryMethod,
+            courierName: savedBooking.courierName,
+            docketNumber: savedBooking.docketNumber,
+            rawLink: savedBooking.rawLink,
+            cameraProfile: savedBooking.cameraProfile,
+            songPreference: savedBooking.songPreference,
+            notes: savedBooking.notes,
+            ndaAccepted: savedBooking.ndaAccepted,
           }),
         });
-      } catch (_) {}
+        if (!emailRes.ok) {
+          setEmailWarning(
+            `Your slot (${savedBooking.code}) is locked, but confirmation email could not be sent automatically. Please screenshot this screen or connect on WhatsApp.`
+          );
+        }
+      } catch (_) {
+        setEmailWarning(
+          `Your slot (${savedBooking.code}) is locked, but confirmation email could not be sent automatically. Please screenshot this screen or connect on WhatsApp.`
+        );
+      }
     } catch (err: any) {
       setSubmitError(err?.message || "Failed to submit booking. Please try again.");
     } finally {
@@ -492,29 +551,29 @@ export default function BookingPortalPage() {
     }
   };
 
-  // 08) Book Another Slot for Same Studio
+  // 08) Book Another Slot for Same Studio (Full clean reset)
   const handleBookAnotherSlot = () => {
     setConfirmedBooking(null);
-    setCurrentStep(1); // Go back to calendar
-    setSelectedServiceIds([]); // Clean slate for new deliverables
-    setCoupleNames(""); // Clean slate for next couple/event
+    setEmailWarning(null);
+    setSubmitError(null);
+    setUnavailablePrompt(null);
+    try {
+      sessionStorage.removeItem("rse_confirmed_booking");
+    } catch (_) {}
+    setCurrentStep(1);
+    setSelectedServiceIds([]);
+    setCoupleNames("");
+    setProjectNotes("");
+    setOnlineDriveLink("");
+    setCourierName("");
+    setDocketNumber("");
+    setDispatchDate("");
+    setPorterDriverPhone("");
+    setSongOption("whatsapp");
+    setSongLink("");
     setCustomerType("existing");
-    // Keeps studioName, contactPerson, whatsappNumber, clientEmail, region, country, city intact!
-  };
-
-  // Order Tracking
-  const handleTrackOrder = () => {
-    if (!trackerQuery.trim()) return;
-    const clean = trackerQuery.trim().toLowerCase();
-    const cleanDigits = clean.replace(/\D/g, "");
-    const found = bookings.find((b) => {
-      const codeMatch = b.code.toLowerCase() === clean;
-      const phoneDigits = b.phone.replace(/\D/g, "");
-      const phoneMatch = cleanDigits.length >= 4 && phoneDigits.includes(cleanDigits);
-      const studioMatch = b.studioOrClient.toLowerCase().includes(clean);
-      return codeMatch || phoneMatch || studioMatch;
-    });
-    setTrackedBooking(found || null);
+    const nextAvail = findNextAvailableSlot(toLocalYmd(new Date()), 2);
+    if (nextAvail) setSelectedDate(nextAvail);
   };
 
   // Calendar Math
@@ -542,11 +601,6 @@ export default function BookingPortalPage() {
     setCalendarMonth(new Date(year, month + 1, 1));
   };
 
-  // Active in-progress edits count
-  const activeEditsCount = bookings.filter(
-    (b) => b.status === "in_edit_polish" || b.status === "in_selection_cut"
-  ).length;
-
   return (
     <div className="min-h-screen bg-white text-[#2a2a2a] font-['Open_Sans',sans-serif]">
       {/* ── 01) LIVE PRODUCTION QUEUE & STATUS TICKER ── */}
@@ -558,35 +612,36 @@ export default function BookingPortalPage() {
               <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
             </span>
             <span className="font-semibold">
-              Live Production Queue: {activeEditsCount || 3} Projects in Master Post-Production
+              {publicActiveEditsCount > 0
+                ? `Live Production Queue: ${publicActiveEditsCount} Project(s) in Master Post-Production`
+                : "Live Studio Status: Open for New Bookings • 3 Dedicated Edit Suites"}
             </span>
           </div>
           <div className="flex items-center space-x-3 text-[11px] text-[#f5e6cc]/90">
-            <span className="hidden sm:inline">• Adobe Premiere Pro & Apple FCP X</span>
-            <span>• Cinema 4K Color Grading & Audio Mastering</span>
+            <span className="hidden sm:inline">• Adobe Premiere Pro &amp; Apple FCP X</span>
+            <span>• Cinema 4K Color Grading &amp; Audio Mastering</span>
             <span>• 100% On-Time Delivery Guarantee</span>
           </div>
         </div>
       </div>
 
-      {/* ── 01.5) FESTIVE LABH PANCHAM MUHURAT OFFER BANNER ── */}
-      {isLabhPanchamActive() && (
+      {/* ── 01.5) FESTIVE LABH PANCHAM MUHURAT OFFER BANNER (Client-mounted) ── */}
+      {mounted && isLabhPanchamActive() && (
         <Link
           href="/labh-pancham"
           className="block bg-gradient-to-r from-[#6b2e4c] via-[#9e3a64] to-[#6b2e4c] text-[#f5e6cc] py-2 px-4 text-xs font-semibold hover:brightness-110 transition shadow-sm border-b border-amber-400/40 group"
         >
           <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-1.5 text-center sm:text-left">
             <div className="flex items-center space-x-2">
-              <span className="text-base animate-pulse">🪔</span>
               <span className="font-bold text-amber-200">
-                શુભ લાભ પાંચમ મુહૂર્ત બુકિંગ ઑફર '26:
+                Shubh Labh Pancham Muhurat Offer &apos;26:
               </span>
               <span className="text-white">
-                ઇન્ડિયન પ્રોજેક્ટ્સ પર ફ્લેટ ૧૫% ડિસ્કાઉન્ટ • માત્ર ₹૧,૦૦૦ માં સ્લોટ લોક કરો!
+                Flat 15% Off on Indian Wedding Projects • Lock your slot for ₹1,000!
               </span>
             </div>
-            <div className="inline-flex items-center space-x-1 font-bold bg-amber-400 text-[#6b2e4c] px-3 py-1 rounded-full text-2xs group-hover:scale-105 transition-transform shadow-xs">
-              <span>સ્પેશિયલ મુહૂર્ત ઑફર પેજ પર જાઓ</span>
+            <div className="inline-flex items-center space-x-1 font-bold bg-amber-400 text-[#6b2e4c] px-3 py-1 rounded-full text-[11px] group-hover:scale-105 transition-transform shadow-xs">
+              <span>View Muhurat Offer</span>
               <span>→</span>
             </div>
           </div>
@@ -596,14 +651,16 @@ export default function BookingPortalPage() {
       {/* ── Official Header ── */}
       <header className="border-b border-[#e5e5e5] bg-white sticky top-0 z-40 shadow-sm">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-2.5 flex items-center justify-between">
-          <Link href="/book" className="flex items-center space-x-2.5 text-decoration-none group">
-            <img
+          <Link href="/" className="flex items-center space-x-2.5 text-decoration-none group">
+            <Image
               src="/rse-logo.png"
-              alt="RSE Post Production House"
+              alt="RSE | Post Production House"
+              width={40}
+              height={40}
               className="h-10 w-10 rounded-full object-contain shadow-sm border border-[#6b2e4c]/20 group-hover:scale-105 transition-transform"
             />
             <span className="font-['Montserrat',sans-serif] text-sm sm:text-base font-bold text-[#6b2e4c] tracking-wide">
-              Post Production House
+              RSE | Post Production House
             </span>
           </Link>
 
@@ -611,7 +668,7 @@ export default function BookingPortalPage() {
             <button
               type="button"
               onClick={() => setShowTrackerModal(true)}
-              className="inline-flex items-center space-x-1.5 text-xs font-semibold px-3 py-1.5 rounded-lg border border-[#e5e5e5] bg-[#f8f8f8] hover:bg-[#f0f0f0] text-[#4a4a4a] transition-all"
+              className="inline-flex items-center space-x-1.5 text-xs font-semibold px-3 py-2 rounded-lg border border-[#e5e5e5] bg-[#f8f8f8] hover:bg-[#f0f0f0] text-[#2a2a2a] transition-all"
             >
               <Search className="h-3.5 w-3.5 text-[#6b2e4c]" />
               <span>Track Project Status</span>
@@ -621,9 +678,10 @@ export default function BookingPortalPage() {
               href="https://rsegnr.in"
               target="_blank"
               rel="noreferrer"
-              className="text-xs font-semibold text-[#6b2e4c] hover:underline hidden md:inline"
+              className="text-xs font-semibold text-[#6b2e4c] hover:underline hidden md:inline-flex items-center space-x-1"
             >
-              rsegnr.in ↗
+              <span>Watch Our Work</span>
+              <ExternalLink className="h-3 w-3" />
             </a>
           </div>
         </div>
@@ -1026,8 +1084,9 @@ export default function BookingPortalPage() {
                         type="button"
                         onClick={prevMonth}
                         disabled={isPastMonth}
-                        className={`p-1 sm:p-1.5 rounded transition-all ${
-                          isPastMonth ? "opacity-30 cursor-not-allowed text-[#bbb]" : "hover:bg-[#f5f5f5] text-[#4a4a4a] cursor-pointer"
+                        aria-label={isPastMonth ? "Cannot navigate to past months" : "Previous Month"}
+                        className={`p-2 rounded transition-all ${
+                          isPastMonth ? "opacity-30 cursor-not-allowed text-[#525252]" : "hover:bg-[#f5f5f5] text-[#4a4a4a] cursor-pointer"
                         }`}
                         title={isPastMonth ? "Cannot navigate to past months" : "Previous Month"}
                       >
@@ -1036,7 +1095,8 @@ export default function BookingPortalPage() {
                       <button
                         type="button"
                         onClick={nextMonth}
-                        className="p-1 sm:p-1.5 rounded hover:bg-[#f5f5f5] text-[#4a4a4a] cursor-pointer transition-all"
+                        aria-label="Next Month"
+                        className="p-2 rounded hover:bg-[#f5f5f5] text-[#4a4a4a] cursor-pointer transition-all"
                         title="Next Month"
                       >
                         <ChevronRight className="h-4 w-4" />
@@ -1257,7 +1317,7 @@ export default function BookingPortalPage() {
                   </div>
                 )}
 
-                <div className="pt-2 flex justify-end">
+                <div className="pt-2 hidden sm:flex justify-end">
                   <button
                     type="button"
                     disabled={!selectedDate || !getSlotAvailability(selectedDate).isAvailable}
@@ -1304,7 +1364,9 @@ export default function BookingPortalPage() {
                       }`}
                     >
                       <div className="flex items-center justify-between">
-                        <span className="text-2xl">🇮🇳</span>
+                        <span className="text-xs font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-[#f5e6cc] text-[#6b2e4c]">
+                          India
+                        </span>
                         <div
                           className={`h-5 w-5 rounded-full border flex items-center justify-center ${
                             region === "indian"
@@ -1316,24 +1378,9 @@ export default function BookingPortalPage() {
                         </div>
                       </div>
                       <p className="text-sm font-bold text-[#6b2e4c] mt-2">Indian Studio Partner</p>
-                      <p className="text-xs text-[#666] font-normal mt-0.5">
-                        Highlights, short films, multicam traditional, reels & fast HDD/Drive sync
+                      <p className="text-xs text-[#525252] font-normal mt-0.5">
+                        Highlights, short films, multicam traditional, reels &amp; fast HDD/Drive sync
                       </p>
-                      {isLabhPanchamActive() && (
-                        <div className="mt-2.5 pt-2 border-t border-[#6b2e4c]/20 flex items-center justify-between">
-                          <span className="text-2xs font-extrabold text-amber-800 bg-amber-100/90 px-2 py-0.5 rounded-md flex items-center space-x-1">
-                            <span>🪔</span>
-                            <span>લાભ પાંચમ ઑફર: 15% OFF</span>
-                          </span>
-                          <Link
-                            href="/labh-pancham"
-                            onClick={(e) => e.stopPropagation()}
-                            className="text-2xs font-bold text-[#6b2e4c] underline hover:text-[#9e3a64]"
-                          >
-                            મુહૂર્ત સ્લોટ →
-                          </Link>
-                        </div>
-                      )}
                     </button>
 
                     <button
@@ -1351,7 +1398,9 @@ export default function BookingPortalPage() {
                       }`}
                     >
                       <div className="flex items-center justify-between">
-                        <span className="text-2xl">🌍</span>
+                        <span className="text-xs font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-[#6b2e4c]/10 text-[#6b2e4c]">
+                          Global
+                        </span>
                         <div
                           className={`h-5 w-5 rounded-full border flex items-center justify-center ${
                             region === "foreign"
@@ -1363,8 +1412,8 @@ export default function BookingPortalPage() {
                         </div>
                       </div>
                       <p className="text-sm font-bold text-[#6b2e4c] mt-2">International Client</p>
-                      <p className="text-xs text-[#666] font-normal mt-0.5">
-                        Free 5-min sample demo, documentary films, NDA protection & cloud upload
+                      <p className="text-xs text-[#525252] font-normal mt-0.5">
+                        Free 5-min sample demo, documentary films, NDA protection &amp; cloud upload
                       </p>
                     </button>
                   </div>
@@ -1406,17 +1455,19 @@ export default function BookingPortalPage() {
                       {availableServices.map((srv) => {
                         const isSelected = selectedServiceIds.includes(srv.id);
                         return (
-                          <div
+                          <button
                             key={srv.id}
+                            type="button"
+                            aria-pressed={isSelected}
                             onClick={() => toggleServiceSelection(srv.id)}
-                            className={`border-2 rounded-2xl p-4 text-left cursor-pointer transition-all duration-200 flex flex-col justify-between relative transform active:scale-[0.99] hover:-translate-y-0.5 ${
+                            className={`border-2 rounded-2xl p-4 text-left cursor-pointer transition-all duration-200 flex flex-col justify-between relative transform active:scale-[0.99] hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-[#6b2e4c] outline-none ${
                               isSelected
                                 ? "border-[#6b2e4c] bg-[#6b2e4c]/5 shadow-[0_4px_20px_-2px_rgba(107,46,76,0.12)] ring-1 ring-[#6b2e4c]"
                                 : "border-[#e5e5e5] bg-white hover:border-[#a83d5b] hover:shadow-md"
                             }`}
                           >
-                            <div className="space-y-1">
-                              <div className="flex items-start justify-between">
+                            <div className="space-y-1 w-full">
+                              <div className="flex items-start justify-between gap-2">
                                 <span className="font-['Montserrat',sans-serif] font-bold text-xs sm:text-sm text-[#6b2e4c]">
                                   {srv.name}
                                 </span>
@@ -1432,17 +1483,17 @@ export default function BookingPortalPage() {
                               </div>
 
                               {srv.isFreeDemo && (
-                                <span className="inline-block text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100 text-purple-900 border border-purple-200">
+                                <span className="inline-block text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#f5e6cc] text-[#6b2e4c] border border-[#6b2e4c]/20">
                                   <Gift className="h-2.5 w-2.5 inline mr-1" />
-                                  100% FREE DEMO
+                                  100% FREE SAMPLE
                                 </span>
                               )}
-                              <p className="text-[11px] text-[#666] line-clamp-2 mt-1">
+                              <p className="text-[11px] text-[#525252] mt-1">
                                 {srv.description}
                               </p>
                             </div>
 
-                            <div className="flex items-center justify-between text-xs text-[#4a4a4a] pt-3 mt-2 border-t border-[#e5e5e5]">
+                            <div className="flex items-center justify-between text-xs text-[#4a4a4a] pt-3 mt-2 border-t border-[#e5e5e5] w-full">
                               <span className="font-bold text-[#6b2e4c] text-[11px] truncate max-w-[170px]" title={srv.pricingNote}>
                                 {srv.isFreeDemo
                                   ? "100% Free Sample"
@@ -1452,7 +1503,7 @@ export default function BookingPortalPage() {
                                 {srv.clientDays} Days
                               </span>
                             </div>
-                          </div>
+                          </button>
                         );
                       })}
                     </div>
@@ -1463,8 +1514,8 @@ export default function BookingPortalPage() {
                         <span className="font-bold text-[#6b2e4c]">
                           Selected Deliverables ({selectedServicesList.length}):
                         </span>
-                        <span className="text-[#16a34a] font-bold font-mono">
-                          Promised Delivery Due: {promisedDeliveryDate}
+                        <span className="text-[#166534] font-bold font-mono">
+                          Promised Delivery Due: {formatDisplayDate(promisedDeliveryDate)}
                         </span>
                       </div>
                       <div className="flex flex-wrap gap-1.5">
@@ -1474,7 +1525,7 @@ export default function BookingPortalPage() {
                             className="inline-flex items-center space-x-1 text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-white border border-[#e5e5e5] text-[#2a2a2a]"
                           >
                             <span>{s.name}</span>
-                            <span className="text-[#666] text-[10px]">({s.clientDays}d)</span>
+                            <span className="text-[#525252] text-[10px]">({s.clientDays}d)</span>
                           </span>
                         ))}
                       </div>
@@ -1482,7 +1533,7 @@ export default function BookingPortalPage() {
                   </div>
                 )}
 
-                <div className="pt-2 flex justify-between">
+                <div className="pt-2 hidden sm:flex justify-between">
                   <button
                     type="button"
                     onClick={() => setCurrentStep(1)}
@@ -1555,25 +1606,27 @@ export default function BookingPortalPage() {
                     </div>
                   ) : (
                     <div className="space-y-1">
-                      <label className="text-xs font-bold text-[#6b2e4c] flex items-center space-x-1.5">
+                      <label htmlFor="country-indian" className="text-xs font-bold text-[#6b2e4c] flex items-center space-x-1.5">
                         <MapPin size={16} />
-                        <span>State / Region *</span>
+                        <span>Country *</span>
                       </label>
                       <input
+                        id="country-indian"
                         type="text"
                         value={country === "India" ? "India" : country}
                         disabled
-                        className="w-full border-2 border-[#e5e5e5] rounded-xl px-3.5 py-2.5 text-xs text-[#666] bg-slate-50"
+                        className="w-full border-2 border-[#e5e5e5] rounded-xl px-3.5 py-2.5 text-base sm:text-xs text-[#525252] bg-slate-50"
                       />
                     </div>
                   )}
 
                   <div className="space-y-1">
-                    <label className="text-xs font-bold text-[#6b2e4c] flex items-center space-x-1.5">
+                    <label htmlFor="city-input" className="text-xs font-bold text-[#6b2e4c] flex items-center space-x-1.5">
                       <MapPin size={16} />
-                      <span>City / State *</span>
+                      <span>City &amp; State *</span>
                     </label>
                     <input
+                      id="city-input"
                       type="text"
                       required
                       value={city}
@@ -1581,7 +1634,7 @@ export default function BookingPortalPage() {
                       placeholder={
                         region === "foreign" ? "e.g. London / New York / Toronto" : "e.g. Ahmedabad / Mumbai / Surat"
                       }
-                      className="w-full border-2 border-[#e5e5e5] focus:border-[#a83d5b] rounded-xl px-3.5 py-2.5 text-base sm:text-xs text-[#0f0f10] outline-none"
+                      className="w-full border-2 border-[#e5e5e5] focus:border-[#a83d5b] focus-visible:ring-2 focus-visible:ring-[#6b2e4c]/30 rounded-xl px-3.5 py-2.5 text-base sm:text-xs text-[#0f0f10] outline-none"
                     />
                   </div>
                 </div>
@@ -1589,58 +1642,61 @@ export default function BookingPortalPage() {
                 {/* Studio, Owner & Event / Couple Name (Clean 3-Field Separation) */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div className="space-y-1">
-                    <label className="text-xs font-bold text-[#6b2e4c] flex items-center space-x-1.5">
+                    <label htmlFor="studio-name-input" className="text-xs font-bold text-[#6b2e4c] flex items-center space-x-1.5">
                       <Building2 size={16} />
                       <span>Studio / Brand Name *</span>
                     </label>
                     <input
+                      id="studio-name-input"
                       type="text"
                       required
                       value={studioName}
                       onChange={(e) => setStudioName(e.target.value)}
                       placeholder="e.g. Lumina Films"
-                      className="w-full border-2 border-[#e5e5e5] focus:border-[#a83d5b] rounded-xl px-3.5 py-2.5 text-base sm:text-xs text-[#0f0f10] outline-none"
+                      className="w-full border-2 border-[#e5e5e5] focus:border-[#a83d5b] focus-visible:ring-2 focus-visible:ring-[#6b2e4c]/30 rounded-xl px-3.5 py-2.5 text-base sm:text-xs text-[#0f0f10] outline-none"
                     />
-                    <span className="text-[10px] text-[#666]">Official Studio or Production House Name</span>
+                    <span className="text-[10px] text-[#525252]">Official Studio or Production House Name</span>
                   </div>
 
                   <div className="space-y-1">
-                    <label className="text-xs font-bold text-[#6b2e4c] flex items-center space-x-1.5">
+                    <label htmlFor="contact-person-input" className="text-xs font-bold text-[#6b2e4c] flex items-center space-x-1.5">
                       <User size={16} />
                       <span>Contact Person Name *</span>
                     </label>
                     <input
+                      id="contact-person-input"
                       type="text"
                       required
                       value={contactPerson}
                       onChange={(e) => setContactPerson(e.target.value)}
                       placeholder="e.g. Amit Patel"
-                      className="w-full border-2 border-[#e5e5e5] focus:border-[#a83d5b] rounded-xl px-3.5 py-2.5 text-base sm:text-xs text-[#0f0f10] outline-none"
+                      className="w-full border-2 border-[#e5e5e5] focus:border-[#a83d5b] focus-visible:ring-2 focus-visible:ring-[#6b2e4c]/30 rounded-xl px-3.5 py-2.5 text-base sm:text-xs text-[#0f0f10] outline-none"
                     />
-                    <span className="text-[10px] text-[#666]">Primary Contact Person or Director</span>
+                    <span className="text-[10px] text-[#525252]">Primary Contact Person or Director</span>
                   </div>
 
                   <div className="space-y-1">
-                    <label className="text-xs font-bold text-[#6b2e4c] flex items-center space-x-1.5">
+                    <label htmlFor="couple-names-input" className="text-xs font-bold text-[#6b2e4c] flex items-center space-x-1.5">
                       <Sparkles size={16} />
-                      <span>Couple / Event Name *</span>
+                      <span>Project / Couple Name *</span>
                     </label>
                     <input
+                      id="couple-names-input"
                       type="text"
                       required
                       value={coupleNames}
                       onChange={(e) => setCoupleNames(e.target.value)}
                       placeholder="e.g. Aarav & Diya Wedding"
-                      className="w-full border-2 border-[#e5e5e5] focus:border-[#a83d5b] rounded-xl px-3.5 py-2.5 text-base sm:text-xs text-[#0f0f10] outline-none"
+                      className="w-full border-2 border-[#e5e5e5] focus:border-[#a83d5b] focus-visible:ring-2 focus-visible:ring-[#6b2e4c]/30 rounded-xl px-3.5 py-2.5 text-base sm:text-xs text-[#0f0f10] outline-none"
                     />
-                    <span className="text-[10px] text-[#666]">Wedding Couple or Project Title</span>
+                    <span className="text-[10px] text-[#525252]">Wedding Couple or Event Project Title</span>
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1">
                     <div className="flex items-center justify-between">
-                      <label className="text-xs font-bold text-[#6b2e4c] flex items-center space-x-1.5">
+                      <label htmlFor="whatsapp-number-input" className="text-xs font-bold text-[#6b2e4c] flex items-center space-x-1.5">
                         <Phone size={16} />
                         <span>WhatsApp Number *</span>
                       </label>
@@ -1650,6 +1706,7 @@ export default function BookingPortalPage() {
                       </span>
                     </div>
                     <input
+                      id="whatsapp-number-input"
                       type="tel"
                       required
                       value={whatsappNumber}
@@ -1659,9 +1716,9 @@ export default function BookingPortalPage() {
                         COUNTRIES[(country || "").toLowerCase()]?.placeholder ||
                         `+${dialInfo.dialCode} 98250 11999`
                       }
-                      className="w-full border-2 border-[#e5e5e5] focus:border-[#a83d5b] rounded-xl px-3.5 py-2.5 text-xs text-[#0f0f10] font-mono outline-none"
+                      className="w-full border-2 border-[#e5e5e5] focus:border-[#a83d5b] focus-visible:ring-2 focus-visible:ring-[#6b2e4c]/30 rounded-xl px-3.5 py-2.5 text-base sm:text-xs text-[#0f0f10] font-mono outline-none"
                     />
-                    <span className="text-[11px] text-[#666] block">
+                    <span className="text-[11px] text-[#525252] block">
                       {whatsappNumber.trim() && !whatsappNumber.trim().startsWith("+") ? (
                         <span className="text-[#166534] font-medium">
                           ✓ Auto country code: will connect as{" "}
@@ -1677,22 +1734,23 @@ export default function BookingPortalPage() {
                   </div>
 
                   <div className="space-y-1">
-                    <label className="text-xs font-bold text-[#6b2e4c] flex items-center space-x-1.5">
+                    <label htmlFor="client-email-input" className="text-xs font-bold text-[#6b2e4c] flex items-center space-x-1.5">
                       <Mail size={16} />
-                      <span>Email Address (Confirmation & Invoices) *</span>
+                      <span>Email Address (Confirmation) *</span>
                     </label>
                     <input
+                      id="client-email-input"
                       type="email"
                       required
                       value={clientEmail}
                       onChange={(e) => setClientEmail(e.target.value)}
                       placeholder="client@studio.com"
-                      className="w-full border-2 border-[#e5e5e5] focus:border-[#a83d5b] rounded-xl px-3.5 py-2.5 text-base sm:text-xs text-[#0f0f10] outline-none"
+                      className="w-full border-2 border-[#e5e5e5] focus:border-[#a83d5b] focus-visible:ring-2 focus-visible:ring-[#6b2e4c]/30 rounded-xl px-3.5 py-2.5 text-base sm:text-xs text-[#0f0f10] outline-none"
                     />
                   </div>
                 </div>
 
-                <div className="pt-2 flex justify-between">
+                <div className="pt-2 hidden sm:flex justify-between">
                   <button
                     type="button"
                     onClick={() => setCurrentStep(2)}
@@ -1702,7 +1760,14 @@ export default function BookingPortalPage() {
                   </button>
                   <button
                     type="button"
-                    disabled={!studioName.trim() || !contactPerson.trim() || !whatsappNumber.trim()}
+                    disabled={
+                      !studioName.trim() ||
+                      !contactPerson.trim() ||
+                      !coupleNames.trim() ||
+                      !city.trim() ||
+                      whatsappNumber.replace(/\D/g, "").length < 7 ||
+                      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clientEmail.trim())
+                    }
                     onClick={() => setCurrentStep(4)}
                     className="px-6 py-2.5 rounded-xl bg-[#6b2e4c] hover:bg-[#a83d5b] text-[#f5e6cc] font-semibold text-xs shadow-md shadow-[#6b2e4c4d] transition-all flex items-center space-x-2 disabled:opacity-50"
                   >
@@ -1736,9 +1801,11 @@ export default function BookingPortalPage() {
                     </label>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div
+                      <button
+                        type="button"
+                        aria-pressed={foreignOnlineOption === "client_link"}
                         onClick={() => setForeignOnlineOption("client_link")}
-                        className={`border-2 rounded-2xl p-4 cursor-pointer transition-all ${
+                        className={`border-2 rounded-2xl p-4 text-left cursor-pointer transition-all focus-visible:ring-2 focus-visible:ring-[#6b2e4c] outline-none ${
                           foreignOnlineOption === "client_link"
                             ? "border-[#6b2e4c] bg-[#6b2e4c14] ring-1 ring-[#6b2e4c]"
                             : "border-[#e5e5e5] bg-white hover:border-[#a83d5b]"
@@ -1750,16 +1817,18 @@ export default function BookingPortalPage() {
                             <div className="font-bold text-xs text-[#6b2e4c]">
                               I have a Cloud Link
                             </div>
-                            <div className="text-[11px] text-[#666]">
+                            <div className="text-[11px] text-[#525252]">
                               Paste your Google Drive, Dropbox, WeTransfer link
                             </div>
                           </div>
                         </div>
-                      </div>
+                      </button>
 
-                      <div
+                      <button
+                        type="button"
+                        aria-pressed={foreignOnlineOption === "request_rse_link"}
                         onClick={() => setForeignOnlineOption("request_rse_link")}
-                        className={`border-2 rounded-2xl p-4 cursor-pointer transition-all ${
+                        className={`border-2 rounded-2xl p-4 text-left cursor-pointer transition-all focus-visible:ring-2 focus-visible:ring-[#6b2e4c] outline-none ${
                           foreignOnlineOption === "request_rse_link"
                             ? "border-[#6b2e4c] bg-[#6b2e4c14] ring-1 ring-[#6b2e4c]"
                             : "border-[#e5e5e5] bg-white hover:border-[#a83d5b]"
@@ -1771,12 +1840,12 @@ export default function BookingPortalPage() {
                             <div className="font-bold text-xs text-[#6b2e4c]">
                               Request RSE Studio Drive Link
                             </div>
-                            <div className="text-[11px] text-[#666]">
+                            <div className="text-[11px] text-[#525252]">
                               We will send you a dedicated high-speed upload link
                             </div>
                           </div>
                         </div>
-                      </div>
+                      </button>
                     </div>
 
                     {foreignOnlineOption === "client_link" ? (
@@ -1812,9 +1881,11 @@ export default function BookingPortalPage() {
                     </label>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div
+                      <button
+                        type="button"
+                        aria-pressed={dataDeliveryMethod === "online"}
                         onClick={() => setDataDeliveryMethod("online")}
-                        className={`border-2 rounded-2xl p-4 cursor-pointer transition-all ${
+                        className={`border-2 rounded-2xl p-4 text-left cursor-pointer transition-all focus-visible:ring-2 focus-visible:ring-[#6b2e4c] outline-none ${
                           dataDeliveryMethod === "online"
                             ? "border-[#6b2e4c] bg-[#6b2e4c14] ring-1 ring-[#6b2e4c]"
                             : "border-[#e5e5e5] bg-white hover:border-[#a83d5b]"
@@ -1824,16 +1895,18 @@ export default function BookingPortalPage() {
                           <Cloud size={24} className="text-[#6b2e4c]" />
                           <div>
                             <div className="font-bold text-xs text-[#6b2e4c]">Online Cloud Drive</div>
-                            <div className="text-[11px] text-[#666]">
-                              Google Drive, WeTransfer, Dropbox (+1.5d buffer)
+                            <div className="text-[11px] text-[#525252]">
+                              Google Drive, WeTransfer, Dropbox (+1d buffer)
                             </div>
                           </div>
                         </div>
-                      </div>
+                      </button>
 
-                      <div
+                      <button
+                        type="button"
+                        aria-pressed={dataDeliveryMethod === "courier"}
                         onClick={() => setDataDeliveryMethod("courier")}
-                        className={`border-2 rounded-2xl p-4 cursor-pointer transition-all ${
+                        className={`border-2 rounded-2xl p-4 text-left cursor-pointer transition-all focus-visible:ring-2 focus-visible:ring-[#6b2e4c] outline-none ${
                           dataDeliveryMethod === "courier"
                             ? "border-[#6b2e4c] bg-[#6b2e4c14] ring-1 ring-[#6b2e4c]"
                             : "border-[#e5e5e5] bg-white hover:border-[#a83d5b]"
@@ -1843,12 +1916,12 @@ export default function BookingPortalPage() {
                           <Truck size={24} className="text-[#6b2e4c]" />
                           <div>
                             <div className="font-bold text-xs text-[#6b2e4c]">Physical Hard Drive / SSD</div>
-                            <div className="text-[11px] text-[#666]">
+                            <div className="text-[11px] text-[#525252]">
                               Courier (BlueDart/DTDC) or Porter / Local Drop
                             </div>
                           </div>
                         </div>
-                      </div>
+                      </button>
                     </div>
 
                     {dataDeliveryMethod === "courier" ? (
@@ -1935,38 +2008,45 @@ export default function BookingPortalPage() {
                             {hddMethod === "courier" ? (
                               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                                 <div>
-                                  <label className="text-[11px] text-[#4a4a4a] block font-semibold mb-1">
+                                  <label htmlFor="courier-partner-input" className="text-[11px] text-[#4a4a4a] block font-semibold mb-1">
                                     Courier Partner *
                                   </label>
                                   <input
+                                    id="courier-partner-input"
                                     type="text"
+                                    required
                                     value={courierName}
                                     onChange={(e) => setCourierName(e.target.value)}
                                     placeholder="BlueDart / DTDC / Tirupati"
-                                    className="w-full border border-[#e5e5e5] rounded-lg px-3 py-2 text-xs bg-white"
+                                    className="w-full border border-[#e5e5e5] focus:border-[#6b2e4c] rounded-lg px-3 py-2 text-base sm:text-xs bg-white outline-none"
                                   />
                                 </div>
                                 <div>
-                                  <label className="text-[11px] text-[#4a4a4a] block font-semibold mb-1">
+                                  <label htmlFor="docket-number-input" className="text-[11px] text-[#4a4a4a] block font-semibold mb-1">
                                     Docket / AWB Tracking # *
                                   </label>
                                   <input
+                                    id="docket-number-input"
                                     type="text"
+                                    required
                                     value={docketNumber}
                                     onChange={(e) => setDocketNumber(e.target.value)}
                                     placeholder="AWB / Docket Number"
-                                    className="w-full border border-[#e5e5e5] rounded-lg px-3 py-2 text-xs font-mono bg-white"
+                                    className="w-full border border-[#e5e5e5] focus:border-[#6b2e4c] rounded-lg px-3 py-2 text-base sm:text-xs font-mono bg-white outline-none"
                                   />
                                 </div>
                                 <div>
-                                  <label className="text-[11px] text-[#4a4a4a] block font-semibold mb-1">
+                                  <label htmlFor="dispatch-date-input" className="text-[11px] text-[#4a4a4a] block font-semibold mb-1">
                                     Dispatch Date *
                                   </label>
                                   <input
+                                    id="dispatch-date-input"
                                     type="date"
+                                    required
+                                    max={selectedDate || undefined}
                                     value={dispatchDate}
                                     onChange={(e) => setDispatchDate(e.target.value)}
-                                    className="w-full border border-[#e5e5e5] rounded-lg px-3 py-2 text-xs font-mono bg-white"
+                                    className="w-full border border-[#e5e5e5] focus:border-[#6b2e4c] rounded-lg px-3 py-2 text-base sm:text-xs font-mono bg-white outline-none"
                                   />
                                 </div>
                               </div>
@@ -2071,6 +2151,7 @@ export default function BookingPortalPage() {
                           {showAddressMap && (
                             <div className="mt-2 rounded-xl overflow-hidden border border-[#e5e5e5] shadow-sm animate-fadeIn">
                               <iframe
+                                title="RSE Post Production House Gandhinagar Studio Location Map"
                                 src="https://www.google.com/maps/embed?pb=!1m18!1m12!1m3!1d3667.5894980127655!2d72.6373621753186!3d23.185177879060134!2m3!1f0!2f0!3f0!3m2!1i1024!2i768!4f13.1!3m3!1m2!1s0x395c2bc7a6f1934b%3A0xf94781d754f6723b!2sRSE%20%7C%20Post%20Production%20House!5e0!3m2!1sen!2sin!4v1793273125237!5m2!1sen!2sin"
                                 width="100%"
                                 height="220"
@@ -2107,17 +2188,18 @@ export default function BookingPortalPage() {
                           <span>Footage Ingest Cut-off Deadline:</span>
                         </div>
                         <p className="text-[11px] text-amber-900/90 leading-relaxed">
-                          Your production slot begins on <strong>{selectedDate}</strong>. To ensure guaranteed delivery, your footage must{" "}
+                          Your production slot begins on <strong>{formatDisplayDate(selectedDate)}</strong>. To ensure guaranteed delivery, your footage{" "}
+                          {dataDeliveryMethod === "courier"
+                            ? "must reach our Gandhinagar studio by "
+                            : "must be fully uploaded to your cloud drive link by "}
                           <strong>
                             {(() => {
                               const d = new Date(`${selectedDate}T00:00:00`);
                               d.setDate(d.getDate() - 1);
-                              return toLocalYmd(d);
+                              return formatDisplayDate(toLocalYmd(d));
                             })()}
-                          </strong>{" "}
-                          {dataDeliveryMethod === "courier"
-                            ? "reach our Gandhinagar studio by 6:00 PM."
-                            : "be fully uploaded to your cloud drive link by 11:59 PM."}
+                            {dataDeliveryMethod === "courier" ? ", 6:00 PM." : ", 11:59 PM."}
+                          </strong>
                         </p>
                       </div>
                     )}
@@ -2300,19 +2382,19 @@ export default function BookingPortalPage() {
                   </div>
                 </div>
 
-                  <div className="bg-[#f5e6cc]/40 border border-[#f5e6cc] rounded-xl p-3 text-xs flex items-center justify-between">
+                  <div className="bg-[#f5e6cc]/40 border border-[#f5e6cc] rounded-xl p-3.5 text-xs flex items-center justify-between gap-3">
                     <div>
-                      <span className="font-bold text-[#6b2e4c] block">Payment Terms & NDA Protection</span>
-                      <span className="text-[11px] text-[#666]">
-                        50% Advance to reserve slot • 50% upon final master approval • 100% NDA Protected
+                      <span className="font-bold text-[#6b2e4c] block">Reservation &amp; NDA Protection</span>
+                      <span className="text-[11px] text-[#525252]">
+                        No immediate online payment • 50% advance due upon WhatsApp invoice confirmation • 100% NDA Protected
                       </span>
                     </div>
-                    <span className="bg-[#6b2e4c] text-[#f5e6cc] font-bold px-3 py-1 rounded-full text-2xs uppercase tracking-wider shrink-0">
-                      50% Advance
+                    <span className="bg-[#6b2e4c] text-[#f5e6cc] font-bold px-3 py-1 rounded-full text-[11px] uppercase tracking-wider shrink-0">
+                      100% NDA
                     </span>
                   </div>
 
-                <div className="pt-2 flex justify-between items-center">
+                <div className="pt-2 hidden sm:flex justify-between items-center">
                   <button
                     type="button"
                     onClick={() => setCurrentStep(3)}
@@ -2328,11 +2410,11 @@ export default function BookingPortalPage() {
                     {isSubmitting ? (
                       <>
                         <RefreshCw className="h-4 w-4 animate-spin" />
-                        <span>Reserving Slot & Syncing...</span>
+                        <span>Reserving Slot &amp; Syncing...</span>
                       </>
                     ) : (
                       <>
-                        <span>Confirm Slot Reservation (50% Advance)</span>
+                        <span>Reserve Editing Slot</span>
                         <Send className="h-4 w-4 ml-1" />
                       </>
                     )}
@@ -2344,122 +2426,22 @@ export default function BookingPortalPage() {
         )}
 
         {/* ── Order Tracking Modal ── */}
-        {showTrackerModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
-            <div className="bg-white border border-[#e5e5e5] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">
-              <div className="flex items-center justify-between border-b border-[#e5e5e5] pb-3">
-                <h3 className="font-['Montserrat',sans-serif] text-sm font-bold text-[#6b2e4c] flex items-center space-x-1.5">
-                  <Search className="h-4 w-4 text-[#a83d5b]" />
-                  <span>Track Project Status</span>
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => setShowTrackerModal(false)}
-                  className="text-[#666] hover:text-[#0f0f10] text-xs font-bold"
-                >
-                  ✕ Close
-                </button>
-              </div>
-
-              <div className="space-y-2">
-                <p className="text-xs text-[#4a4a4a]">
-                  Enter your Booking Code (e.g. RSE/NOV/029) or registered WhatsApp number:
-                </p>
-                <div className="flex space-x-2">
-                  <input
-                    type="text"
-                    placeholder="RSE/NOV/029 or +91 98250..."
-                    value={trackerQuery}
-                    onChange={(e) => setTrackerQuery(e.target.value)}
-                    className="border-2 border-[#e5e5e5] rounded-lg px-3 py-2 text-xs font-mono flex-1 outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleTrackOrder}
-                    className="px-4 py-2 rounded-lg bg-[#6b2e4c] hover:bg-[#a83d5b] text-[#f5e6cc] font-semibold text-xs"
-                  >
-                    Track
-                  </button>
-                </div>
-              </div>
-
-              {trackedBooking ? (
-                <div className="bg-[#f8f8f8] border border-[#e5e5e5] rounded-xl p-4 space-y-3 text-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono font-bold text-[#6b2e4c] text-sm">
-                      {trackedBooking.code}
-                    </span>
-                    <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded-full bg-white border border-[#e5e5e5] text-[#2a2a2a]">
-                      {trackedBooking.status.replace(/_/g, " ")}
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2 text-[11px] text-[#4a4a4a]">
-                    <div>
-                      <span className="text-[#666] block">Project:</span>
-                      <strong className="text-[#0f0f10]">{trackedBooking.coupleNames}</strong>
-                    </div>
-                    <div>
-                      <span className="text-[#666] block">Studio:</span>
-                      <strong className="text-[#0f0f10]">{trackedBooking.studioOrClient}</strong>
-                    </div>
-                    <div>
-                      <span className="text-[#666] block">Slot Date:</span>
-                      <strong className="font-mono text-[#0f0f10]">{trackedBooking.slotDate}</strong>
-                    </div>
-                    <div>
-                      <span className="text-[#666] block">Guaranteed Delivery:</span>
-                      <strong className="font-mono text-[#16a34a]">{trackedBooking.deliveryDate}</strong>
-                    </div>
-                  </div>
-
-                  {trackedBooking.whatsappGroupUrl && (
-                    <div className="pt-2 border-t border-[#e5e5e5]">
-                      <a
-                        href={trackedBooking.whatsappGroupUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-xs text-[#22c55e] font-bold hover:underline inline-flex items-center space-x-1"
-                      >
-                        <Phone size={13} />
-                        <span>Open Studio WhatsApp Group</span>
-                      </a>
-                    </div>
-                  )}
-
-                  {trackedBooking.frameIoLink && (
-                    <div className="pt-2 border-t border-[#e5e5e5]">
-                      <a
-                        href={trackedBooking.frameIoLink}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-xs text-[#6b2e4c] font-bold hover:underline inline-flex items-center space-x-1"
-                      >
-                        <span>Open Frame.io Preview Link (7-Day Revision)</span>
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
-                    </div>
-                  )}
-                </div>
-              ) : trackerQuery ? (
-                <p className="text-xs text-[#999] text-center py-2">
-                  No active project found with this code or phone number.
-                </p>
-              ) : null}
-            </div>
-          </div>
-        )}
+        <TrackerModal
+          isOpen={showTrackerModal}
+          onClose={() => setShowTrackerModal(false)}
+          formatDisplayDate={formatDisplayDate}
+        />
 
         {/* 📱 Mobile Sticky Action Bar */}
-        {!confirmedBooking && currentStep < 5 && (
-          <div className="sm:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#e5e5e5] p-3 shadow-[0_-4px_20px_rgba(0,0,0,0.08)] flex items-center justify-between">
+        {!confirmedBooking && (
+          <div className="sm:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#e5e5e5] p-3 safe-bottom shadow-[0_-4px_20px_rgba(0,0,0,0.08)] flex items-center justify-between">
             <div className="space-y-0.5 text-left">
-              <span className="text-[10px] uppercase font-bold text-[#666] block">
+              <span className="text-[10px] uppercase font-bold text-[#525252] block">
                 Step {currentStep} of 4:
               </span>
               <span className="text-xs font-bold text-[#6b2e4c] truncate block max-w-[170px]">
                 {currentStep === 1
-                  ? `Slot: ${selectedDate}`
+                  ? `Slot: ${formatDisplayDate(selectedDate)}`
                   : currentStep === 2
                   ? `${selectedServiceIds.length} Deliverable(s)`
                   : currentStep === 3
@@ -2471,9 +2453,15 @@ export default function BookingPortalPage() {
             <button
               type="button"
               disabled={
+                (currentStep === 1 && (!selectedDate || !getSlotAvailability(selectedDate).isAvailable)) ||
                 (currentStep === 2 && (!region || selectedServiceIds.length === 0)) ||
                 (currentStep === 3 &&
-                  (!studioName.trim() || !contactPerson.trim() || !whatsappNumber.trim())) ||
+                  (!studioName.trim() ||
+                    !contactPerson.trim() ||
+                    !coupleNames.trim() ||
+                    !city.trim() ||
+                    whatsappNumber.replace(/\D/g, "").length < 7 ||
+                    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clientEmail.trim()))) ||
                 (currentStep === 4 && isSubmitting)
               }
               onClick={() => {
@@ -2484,12 +2472,12 @@ export default function BookingPortalPage() {
                   if (formElem) formElem.requestSubmit();
                 }
               }}
-              className="px-4 py-2 rounded-xl bg-[#6b2e4c] text-[#f5e6cc] font-bold text-xs shadow-md transition-all disabled:opacity-40"
+              className="px-4 py-2.5 rounded-xl bg-[#6b2e4c] text-[#f5e6cc] font-bold text-xs shadow-md transition-all disabled:opacity-40"
             >
               {currentStep === 4
                 ? isSubmitting
                   ? "Reserving..."
-                  : "Confirm Slot"
+                  : "Reserve Slot"
                 : "Continue →"}
             </button>
           </div>
@@ -2497,15 +2485,17 @@ export default function BookingPortalPage() {
       </main>
 
       {/* ── Official Footer ── */}
-      <footer className="border-t border-[#e5e5e5] py-8 text-center text-xs text-[#666] space-y-3 bg-[#fcfcfc] mt-12">
+      <footer className="border-t border-[#e5e5e5] py-8 text-center text-xs text-[#525252] space-y-3 bg-[#fcfcfc] mt-12">
         <div className="flex justify-center">
-          <img
+          <Image
             src="/rse-logo.png"
-            alt="RSE Logo"
+            alt="RSE | Post Production House"
+            width={36}
+            height={36}
             className="h-9 w-9 rounded-full object-contain shadow-sm border border-[#6b2e4c]/20"
           />
         </div>
-        <p className="font-semibold text-xs text-[#2a2a2a]">RSE Post Production House • Gandhinagar, Gujarat</p>
+        <p className="font-semibold text-xs text-[#2a2a2a]">RSE | Post Production House • Gandhinagar, Gujarat</p>
         <div className="flex flex-wrap items-center justify-center gap-4 text-xs">
           <a
             href="https://rsegnr.in"
@@ -2523,7 +2513,7 @@ export default function BookingPortalPage() {
             className="text-[#6b2e4c] font-semibold hover:underline inline-flex items-center space-x-1"
           >
             <MapPin className="h-3 w-3" />
-            <span>Google Maps Location & Reviews ↗</span>
+            <span>Google Maps Location &amp; Reviews ↗</span>
           </a>
           <span className="text-[#ccc]">•</span>
           <a
@@ -2533,8 +2523,8 @@ export default function BookingPortalPage() {
             Support: +91 93135 53726
           </a>
         </div>
-        <p className="text-[11px] text-[#999] pt-1">
-          © {new Date().getFullYear()} RSE Post Production House. All rights reserved. 100% NDA Protected.
+        <p className="text-[11px] text-[#525252] pt-1">
+          © {mounted ? new Date().getFullYear() : 2026} RSE | Post Production House. All rights reserved. 100% NDA Protected.
         </p>
       </footer>
     </div>

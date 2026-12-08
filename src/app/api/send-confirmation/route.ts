@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { sendZohoEmail } from "@/lib/zohoMail";
 import { createWhatsAppChatUrl } from "@/lib/phone";
+import { isAuthorizedStudioRequest, escapeHtml } from "@/lib/studioAuth";
 
 export async function POST(req: Request) {
   try {
@@ -30,6 +31,14 @@ export async function POST(req: Request) {
       notes,
       courierDetails,
     } = body;
+
+    // Protect internal studio email triggers from unauthorized public callers
+    if ((type === "task_assigned" || type === "footage_reminder") && !isAuthorizedStudioRequest(req)) {
+      return NextResponse.json(
+        { success: false, error: "Unauthorized internal email trigger." },
+        { status: 403 }
+      );
+    }
 
     if (!clientEmail) {
       return NextResponse.json({ success: false, error: "Recipient email is required" }, { status: 400 });
@@ -358,7 +367,19 @@ RSE Post Production House
     }
 
     // 2. STANDARD BOOKING CONFIRMATION EMAIL
-    const subject = `[Confirmed] Editing Slot ${bookingCode} Reserved • RSE Post Production House`;
+    const safeCode = escapeHtml(bookingCode);
+    const safeStudio = escapeHtml(studioName || clientName);
+    const safeClient = escapeHtml(clientName);
+    const safePackage = escapeHtml(packageName);
+    const safeSlotDate = escapeHtml(slotDate);
+    const safeDeliveryDate = escapeHtml(deliveryDate);
+    const safeNotes = escapeHtml(notes);
+    const safeCameraProfile = escapeHtml(cameraProfile);
+    const safeSongPreference = escapeHtml(songPreference);
+    const safeRawLink = escapeHtml(rawLink);
+    const safeContactPerson = escapeHtml(contactPerson || studioName || "-");
+
+    const subject = `[Confirmed] Editing Slot ${bookingCode} Reserved • RSE | Post Production House`;
     const deliveryMethodLabel = deliveryMethod === "courier" ? "Physical Hard Drive / SSD" : "High-Speed Online Cloud Transfer";
 
     const textBody = `
@@ -415,18 +436,18 @@ ${senderEmail} • https://rsegnr.in
     <!-- Body Content -->
     <div style="padding: 32px;">
       <div style="text-align: center; margin-bottom: 24px;">
-        <span style="display: inline-block; background-color: #22c55e1a; border: 1px solid #22c55e4d; color: #166534; font-size: 12px; font-weight: bold; padding: 6px 14px; rounded-full; border-radius: 20px; text-transform: uppercase; letter-spacing: 0.5px;">
+        <span style="display: inline-block; background-color: #22c55e1a; border: 1px solid #22c55e4d; color: #166534; font-size: 12px; font-weight: bold; padding: 6px 14px; border-radius: 20px; text-transform: uppercase; letter-spacing: 0.5px;">
           ✓ Slot Reservation Confirmed
         </span>
         <h2 style="font-size: 20px; margin: 12px 0 4px; color: #0f0f10;">Your Editing Slot is Locked</h2>
-        <p style="font-size: 13px; color: #666; margin: 0;">Booking Code: <strong style="color: #6b2e4c; font-family: monospace; font-size: 15px;">${bookingCode}</strong></p>
+        <p style="font-size: 13px; color: #666; margin: 0;">Booking Code: <strong style="color: #6b2e4c; font-family: monospace; font-size: 15px;">${safeCode}</strong></p>
       </div>
 
       <p style="font-size: 14px; line-height: 1.6;">
-        Dear <strong>${studioName || clientName}</strong>,
+        Dear <strong>${safeStudio}</strong>,
       </p>
       <p style="font-size: 14px; line-height: 1.6; color: #444;">
-        Thank you for reserving your wedding post-production slot with RSE. Your editing schedule and colorist timeline have been locked into our master production calendar.
+        Thank you for reserving your post-production slot with RSE | Post Production House. Your editing schedule and colorist timeline have been locked into our master production calendar.
       </p>
 
       <!-- Summary Table -->
@@ -434,23 +455,23 @@ ${senderEmail} • https://rsegnr.in
         <tbody>
           <tr style="border-bottom: 1px solid #eaeaea;">
             <td style="padding: 10px 16px; color: #777; width: 40%;">Studio / Brand</td>
-            <td style="padding: 10px 16px; font-weight: bold; color: #111;">${studioName}</td>
+            <td style="padding: 10px 16px; font-weight: bold; color: #111;">${safeStudio}</td>
           </tr>
           <tr style="border-bottom: 1px solid #eaeaea;">
-            <td style="padding: 10px 16px; color: #777;">Couple / Project</td>
-            <td style="padding: 10px 16px; font-weight: bold; color: #111;">${clientName}</td>
+            <td style="padding: 10px 16px; color: #777;">Project / Event</td>
+            <td style="padding: 10px 16px; font-weight: bold; color: #111;">${safeClient}</td>
           </tr>
           <tr style="border-bottom: 1px solid #eaeaea;">
             <td style="padding: 10px 16px; color: #777;">Selected Deliverables</td>
-            <td style="padding: 10px 16px; font-weight: bold; color: #6b2e4c;">${packageName}</td>
+            <td style="padding: 10px 16px; font-weight: bold; color: #6b2e4c;">${safePackage}</td>
           </tr>
           <tr style="border-bottom: 1px solid #eaeaea;">
             <td style="padding: 10px 16px; color: #777;">Production Slot Begins</td>
-            <td style="padding: 10px 16px; font-weight: bold; color: #111; font-family: monospace;">${slotDate}</td>
+            <td style="padding: 10px 16px; font-weight: bold; color: #111; font-family: monospace;">${safeSlotDate}</td>
           </tr>
           <tr style="border-bottom: 1px solid #eaeaea;">
             <td style="padding: 10px 16px; color: #777;">Guaranteed Delivery Due</td>
-            <td style="padding: 10px 16px; font-weight: bold; color: #16a34a; font-family: monospace;">${deliveryDate}</td>
+            <td style="padding: 10px 16px; font-weight: bold; color: #16a34a; font-family: monospace;">${safeDeliveryDate}</td>
           </tr>
           <tr>
             <td style="padding: 10px 16px; color: #777;">Data Ingest Method</td>
@@ -488,7 +509,7 @@ ${senderEmail} • https://rsegnr.in
 
       <div style="margin: 24px 0; font-size: 13px; line-height: 1.7; color: #444;">
         <strong style="color: #0f0f10; display: block; margin-bottom: 6px;">Next Production Milestones:</strong>
-        1. <strong>Footage Ingest:</strong> Data reaches studio / cloud link by 6:00 PM before your slot date (Ingested to Adobe Premiere Pro / FCP X master stations).<br>
+        1. <strong>Footage Ingest:</strong> ${deliveryMethod === "courier" ? "Physical drive reaches our Gandhinagar studio by 6:00 PM" : "Cloud footage link is completely uploaded by 11:59 PM"} 1 day prior to your slot date (Ingested to Adobe Premiere Pro / FCP X master stations).<br>
         2. <strong>Music Direction & Color:</strong> Narrative edit synced, graded in cinematic 4K color & master sound.<br>
         3. <strong>Master Review:</strong> High-bitrate 4K preview delivered on Frame.io (7-day revision window).
       </div>
@@ -583,11 +604,11 @@ ${waLink || "Phone not provided"}
           🔔 New Booking Alert
         </span>
         <span style="color: #f5e6cc; font-family: monospace; font-size: 15px; font-weight: bold; float: right;">
-          ${bookingCode}
+          ${safeCode}
         </span>
       </div>
-      <h2 style="color: #ffffff; margin: 0 0 4px; font-size: 20px;">${studioName || clientName}</h2>
-      <p style="color: #f5e6cc; opacity: 0.85; margin: 0; font-size: 13px;">${packageName}</p>
+      <h2 style="color: #ffffff; margin: 0 0 4px; font-size: 20px;">${safeStudio}</h2>
+      <p style="color: #f5e6cc; opacity: 0.85; margin: 0; font-size: 13px;">${safePackage}</p>
     </div>
 
     <div style="padding: 28px 32px;">
@@ -671,7 +692,7 @@ ${waLink || "Phone not provided"}
               ? `
           <tr style="border-bottom: 1px solid #f4f4f5;">
             <td style="padding: 8px 0; color: #71717a;">Courier / Tracking</td>
-            <td style="padding: 8px 0; color: #09090b;">${courierName || "Courier"}: <strong>${docketNumber || "Dispatched"}</strong></td>
+            <td style="padding: 8px 0; color: #09090b;">${escapeHtml(courierName || "Courier")}: <strong>${escapeHtml(docketNumber || "Dispatched")}</strong></td>
           </tr>
           `
               : ""
@@ -681,7 +702,7 @@ ${waLink || "Phone not provided"}
               ? `
           <tr style="border-bottom: 1px solid #f4f4f5;">
             <td style="padding: 8px 0; color: #71717a;">Raw Footage Link</td>
-            <td style="padding: 8px 0; color: #09090b; word-break: break-all;">${rawLink}</td>
+            <td style="padding: 8px 0; color: #09090b; word-break: break-all;">${safeRawLink}</td>
           </tr>
           `
               : ""
@@ -697,9 +718,9 @@ ${waLink || "Phone not provided"}
         3. Creative Direction & Notes
       </h3>
       <div style="background-color: #fafafa; border: 1px solid #e4e4e7; border-radius: 10px; padding: 14px; font-size: 12px; line-height: 1.6; color: #3f3f46; margin-bottom: 20px;">
-        ${cameraProfile ? `<div><strong>Camera Profile:</strong> ${cameraProfile}</div>` : ""}
-        ${songPreference ? `<div><strong>Music Preference:</strong> ${songPreference}</div>` : ""}
-        ${notes ? `<div style="margin-top: 6px;"><strong>Creative Notes:</strong> ${notes}</div>` : ""}
+        ${cameraProfile ? `<div><strong>Camera Profile:</strong> ${safeCameraProfile}</div>` : ""}
+        ${songPreference ? `<div><strong>Music Preference:</strong> ${safeSongPreference}</div>` : ""}
+        ${notes ? `<div style="margin-top: 6px;"><strong>Creative Notes:</strong> ${safeNotes}</div>` : ""}
       </div>
       `
           : ""

@@ -12,28 +12,13 @@ export const viewport: Viewport = {
 export const metadata: Metadata = {
   metadataBase: new URL("https://book.rsegnr.in"),
   title: {
-    default: "Book Wedding Video Editing & Color Grading | RSE Post Production House",
+    default: "Book Wedding Video Editing | RSE Post Production House",
     template: "%s | RSE Post Production House",
   },
   description:
-    "Official client booking portal for RSE Post Production House, Gandhinagar. Industry-standard wedding film editing in Adobe Premiere Pro & Apple FCP X, paired with cinematic 4K color grading. Instant courier intake, live tracking & 100% on-time delivery.",
-  keywords: [
-    "adobe premiere pro video editing",
-    "final cut pro x wedding editor",
-    "fcpx wedding video editing studio",
-    "wedding video editing gandhinagar",
-    "wedding film editing studio gujarat",
-    "cinematic 4k color grading ahmedabad",
-    "cinematic wedding highlight editor",
-    "wedding teaser editing service",
-    "post production house gandhinagar",
-    "courier hard drive video editing",
-    "rse post production",
-    "rsegnr",
-    "video editing services for photographers",
-  ],
-  authors: [{ name: "RSE Post Production House", url: "https://rsegnr.in" }],
-  creator: "RSE Post Production House",
+    "Reserve wedding film editing & 4K color grading slots at RSE Post Production House, Gandhinagar. Premiere Pro, FCP X, NDA protection & guaranteed delivery.",
+  authors: [{ name: "RSE | Post Production House", url: "https://rsegnr.in" }],
+  creator: "RSE | Post Production House",
   publisher: "Red Smile Entertainments",
   alternates: {
     canonical: "https://book.rsegnr.in",
@@ -55,11 +40,11 @@ export const metadata: Metadata = {
     },
   },
   openGraph: {
-    title: "Book Wedding Video Editing & Color Grading | RSE Post Production House",
+    title: "Book Wedding Video Editing | RSE Post Production House",
     description:
-      "Book premium wedding video editing, highlight teasers, and cinematic 4K color grading. Instant courier intake & live project tracking in Gandhinagar, Gujarat.",
+      "Reserve wedding film editing, highlight teasers & 4K color grading slots. Direct courier & cloud ingest with guaranteed delivery dates.",
     url: "https://book.rsegnr.in",
-    siteName: "RSE Post Production House",
+    siteName: "RSE | Post Production House",
     images: [
       {
         url: "/rse-logo.png",
@@ -72,10 +57,10 @@ export const metadata: Metadata = {
     type: "website",
   },
   twitter: {
-    card: "summary_large_image",
+    card: "summary",
     title: "Book Wedding Video Editing | RSE Post Production House",
     description:
-      "Cinema wedding highlight editing, teaser cuts, and cinematic 4K color grading. Book online with instant courier intake.",
+      "Wedding highlight editing, teaser cuts & 4K color grading. Book online with instant slot lock.",
     images: ["/rse-logo.png"],
   },
   icons: {
@@ -125,7 +110,39 @@ const jsonLd = {
     },
   ],
   priceRange: "₹₹",
-  areaServed: ["Gandhinagar", "Ahmedabad", "Gujarat", "India"],
+  areaServed: [
+    "Gandhinagar",
+    "Ahmedabad",
+    "Gujarat",
+    "India",
+    "United States",
+    "United Kingdom",
+    "Canada",
+    "Australia",
+    "United Arab Emirates",
+  ],
+  hasOfferCatalog: {
+    "@type": "OfferCatalog",
+    name: "Post-Production Services",
+    itemListElement: [
+      {
+        "@type": "Offer",
+        itemOffered: {
+          "@type": "Service",
+          name: "Wedding Highlight & Teaser Editing",
+          serviceType: "Video Editing",
+        },
+      },
+      {
+        "@type": "Offer",
+        itemOffered: {
+          "@type": "Service",
+          name: "Cinema 4K Color Grading & Audio Mastering",
+          serviceType: "Color Grading",
+        },
+      },
+    ],
+  },
   sameAs: [
     "https://rsegnr.in",
     "https://maps.google.com/?cid=17962468400633901627",
@@ -134,8 +151,12 @@ const jsonLd = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
+    <html lang="gu">
       <head>
+        <link
+          rel="stylesheet"
+          href="https://fonts.googleapis.com/css2?family=Noto+Sans+Gujarati:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap"
+        />
         <script
           type="application/ld+json"
           dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from "react";
+import { usePathname } from "next/navigation";
 import {
   Booking,
   Client,
@@ -64,7 +65,10 @@ interface AppState {
 
   // Bookings Pipeline
   bookings: Booking[];
+  publicActiveEditsCount: number;
+  availabilityLoaded: boolean;
   addBooking: (b: Omit<Booking, "id" | "code" | "createdAt">) => Booking;
+  addBookingSynced: (b: Omit<Booking, "id" | "code" | "createdAt">) => Promise<Booking>;
   updateBooking: (b: Booking) => void;
   deleteBooking: (id: string) => void;
   updateBookingStatus: (id: string, status: BookingStatus) => void;
@@ -94,6 +98,9 @@ interface AppState {
   // Services & Capacity
   services: ServiceDefinition[];
   updateServicePrice: (serviceId: string, newPriceINR: number) => void;
+  addServiceItem: (item: ServiceDefinition) => void;
+  updateServiceItem: (serviceId: string, patch: Partial<ServiceDefinition>) => void;
+  deleteServiceItem: (serviceId: string) => void;
   holidays: StudioHoliday[];
   addHoliday: (holiday: StudioHoliday) => void;
   removeHoliday: (date: string) => void;
@@ -117,6 +124,9 @@ interface AppState {
 const Ctx = createContext<AppState | null>(null);
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname() || "";
+  const isOsRoute = pathname.startsWith("/os");
+
   // Authentication & Staff (Strict Login Required - No Auto-Login as Admin)
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const [staff, setStaff] = useState<StaffMember[]>(SEED_STAFF);
@@ -129,16 +139,50 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   // Bookings & Clients
   const [bookings, setBookings] = useState<Booking[]>(SEED_BOOKINGS);
+  const [publicOccupiedByDate, setPublicOccupiedByDate] = useState<Record<string, number>>({});
+  const [publicActiveEditsCount, setPublicActiveEditsCount] = useState<number>(0);
+  const [availabilityLoaded, setAvailabilityLoaded] = useState<boolean>(false);
   const [clients, setClients] = useState<Client[]>(SEED_CLIENTS);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [services, setServices] = useState<ServiceDefinition[]>(ALL_SERVICES);
   const [holidays, setHolidays] = useState<StudioHoliday[]>(DEFAULT_HOLIDAYS);
   const [hydrated, setHydrated] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
-  const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(new Date());
+  const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
 
-  // Hydrate from localStorage once on mount, then sync with server API
+  // Hydrate & sync: Public routes poll PII-free /api/availability only; /os polls full Studio APIs
   useEffect(() => {
+    if (!isOsRoute) {
+      setHydrated(true);
+      const fetchPublicAvailability = async () => {
+        try {
+          const res = await fetch("/api/availability", { cache: "no-store" });
+          if (res.ok) {
+            const data = await res.json();
+            if (data?.occupiedByDate && typeof data.occupiedByDate === "object") {
+              setPublicOccupiedByDate(data.occupiedByDate);
+            }
+            if (typeof data?.activeEditsCount === "number") {
+              setPublicActiveEditsCount(data.activeEditsCount);
+            }
+            if (Array.isArray(data?.holidays) && data.holidays.length > 0) {
+              setHolidays(data.holidays);
+            }
+            setAvailabilityLoaded(true);
+          }
+        } catch (_) {}
+      };
+
+      fetchPublicAvailability();
+      const interval = setInterval(fetchPublicAvailability, 30000);
+      const handleFocus = () => fetchPublicAvailability();
+      window.addEventListener("focus", handleFocus);
+      return () => {
+        clearInterval(interval);
+        window.removeEventListener("focus", handleFocus);
+      };
+    }
+
     try {
       // Session-only login persistence: survives Cmd+R reload all day,
       // auto-logs out when browser closes or Mac shuts down in the evening
@@ -275,20 +319,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
       } catch (_) {}
 
-      // 7. Studio Settings Sync (Service Prices & Holidays from MongoDB Atlas)
+      // 7. Studio Settings Sync (Service Catalog, Prices & Holidays from MongoDB Atlas)
       try {
         const res = await fetch("/api/studio-settings", { cache: "no-store" });
         if (res.ok) {
           const data = await res.json();
           const st = data?.settings;
+          const baseList: ServiceDefinition[] =
+            Array.isArray(st?.servicesCatalog) && st.servicesCatalog.length > 0
+              ? st.servicesCatalog
+              : ALL_SERVICES;
           if (st?.servicePrices && typeof st.servicePrices === "object") {
             setServices(
-              ALL_SERVICES.map((srv) =>
+              baseList.map((srv) =>
                 typeof st.servicePrices[srv.id] === "number"
                   ? { ...srv, basePriceINR: st.servicePrices[srv.id] }
                   : srv
               )
             );
+          } else if (Array.isArray(st?.servicesCatalog) && st.servicesCatalog.length > 0) {
+            setServices(baseList);
           }
           if (Array.isArray(st?.holidays) && st.holidays.length > 0) {
             setHolidays(st.holidays);
@@ -310,11 +360,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       window.removeEventListener("focus", handleSync);
       window.removeEventListener("storage", handleSync);
     };
-  }, []);
+  }, [isOsRoute]);
 
-  // Persist locally as fallback cache (Auth stays strictly in sessionStorage for auto-logout on quit/shutdown)
+  // Persist locally as fallback cache (OS route only)
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || !isOsRoute) return;
     try {
       if (currentUserId) sessionStorage.setItem("rse_session_user_id", currentUserId);
       else sessionStorage.removeItem("rse_session_user_id");
@@ -591,28 +641,31 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
 
       // 4. Daily Capacity check with multi-day editor blocking
-      // Smart slot release: When an edit is delivered OR sent for client preview/review,
-      // the editor is free! So the slot is immediately released for new bookings!
+      // Public route uses PII-free server map; OS route computes live from bookings
       let activeOccupied = 0;
-      for (const b of bookings) {
-        if (
-          b.status === "delivered_done" ||
-          b.status === "preview_sent" ||
-          b.status === "in_client_review"
-        ) {
-          continue;
-        }
+      if (!isOsRoute) {
+        activeOccupied = publicOccupiedByDate[dateStr] || 0;
+      } else {
+        for (const b of bookings) {
+          if (
+            b.status === "delivered_done" ||
+            b.status === "preview_sent" ||
+            b.status === "in_client_review"
+          ) {
+            continue;
+          }
 
-        const bStart = new Date(`${b.slotDate}T00:00:00`);
-        const durationDays = Math.max(
-          1,
-          Math.ceil((b.editorDays || 1) + (b.delayDays || 0))
-        );
-        const bEnd = new Date(bStart);
-        bEnd.setDate(bStart.getDate() + durationDays - 1);
+          const bStart = new Date(`${b.slotDate}T00:00:00`);
+          const durationDays = Math.max(
+            1,
+            Math.ceil((b.editorDays || 1) + (b.delayDays || 0))
+          );
+          const bEnd = new Date(bStart);
+          bEnd.setDate(bStart.getDate() + durationDays - 1);
 
-        if (targetDate >= bStart && targetDate <= bEnd) {
-          activeOccupied += 1;
+          if (targetDate >= bStart && targetDate <= bEnd) {
+            activeOccupied += 1;
+          }
         }
       }
 
@@ -631,7 +684,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         maxSlots: STUDIO_CONFIG.DAILY_MAX_SLOTS,
       };
     },
-    [bookings, holidays]
+    [bookings, holidays, isOsRoute, publicOccupiedByDate]
   );
 
   // Helper: format Date as local YYYY-MM-DD (avoids UTC off-by-one shift in IST)
@@ -709,12 +762,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [getSlotAvailability]
   );
 
-  // Lookup client by phone
+  // Lookup client by phone (normalizes leading 0 / country codes to last 8-10 digits)
   const findClientByPhone = useCallback(
     (phone: string): Client | undefined => {
-      const cleanPhone = phone.replace(/\D/g, "");
-      if (!cleanPhone) return undefined;
-      return clients.find((c) => c.phone.replace(/\D/g, "").includes(cleanPhone));
+      const cleanPhone = phone.replace(/\D/g, "").replace(/^0+/, "");
+      if (cleanPhone.length < 8) return undefined;
+      const tail = cleanPhone.slice(-10);
+      return clients.find((c) => {
+        const cClean = c.phone.replace(/\D/g, "").replace(/^0+/, "");
+        return cClean.includes(tail) || tail.includes(cClean.slice(-10));
+      });
     },
     [clients]
   );
@@ -739,7 +796,52 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
   };
 
-  // Add Booking
+  // Synced Add Booking (awaits server persistence + returns authoritative server bookingCode)
+  const addBookingSynced = useCallback(
+    async (data: Omit<Booking, "id" | "code" | "createdAt">): Promise<Booking> => {
+      const candidate: Booking = {
+        ...data,
+        id: `b_${Date.now()}`,
+        code: generateBookingCode(data.slotDate, bookings),
+        createdAt: new Date().toISOString(),
+      };
+
+      const res = await fetch("/api/bookings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(candidate),
+      });
+
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok || !payload?.booking) {
+        throw new Error(payload?.error || "Could not reserve slot on server. Please try again.");
+      }
+
+      const savedBooking: Booking = payload.booking;
+      setBookings((prev) => [savedBooking, ...prev]);
+
+      // Update local public occupancy immediately
+      if (savedBooking.slotDate) {
+        setPublicOccupiedByDate((prev) => {
+          const next = { ...prev };
+          const start = new Date(`${savedBooking.slotDate}T00:00:00`);
+          const dur = Math.max(1, Math.ceil(savedBooking.editorDays || 1));
+          for (let i = 0; i < dur; i++) {
+            const c = new Date(start);
+            c.setDate(start.getDate() + i);
+            const ymd = formatLocalYmd(c);
+            next[ymd] = (next[ymd] || 0) + 1;
+          }
+          return next;
+        });
+      }
+
+      return savedBooking;
+    },
+    [bookings]
+  );
+
+  // Add Booking (Sync wrapper for internal OS / fast modals)
   const addBooking = useCallback(
     (data: Omit<Booking, "id" | "code" | "createdAt">): Booking => {
       const code = generateBookingCode(data.slotDate, bookings);
@@ -1071,6 +1173,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
+  const persistServicesCatalog = useCallback((next: ServiceDefinition[]) => {
+    const priceMap: Record<string, number> = {};
+    for (const s of next) {
+      if (typeof s.basePriceINR === "number") priceMap[s.id] = s.basePriceINR;
+    }
+    if (typeof window !== "undefined") {
+      fetch("/api/studio-settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ servicePrices: priceMap, servicesCatalog: next }),
+      }).catch(() => {});
+    }
+  }, []);
+
   // Update Service Price (Persisted to MongoDB via /api/studio-settings)
   const updateServicePrice = useCallback(
     (serviceId: string, newPriceINR: number) => {
@@ -1078,21 +1194,44 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const next = prev.map((s) =>
           s.id === serviceId ? { ...s, basePriceINR: newPriceINR } : s
         );
-        const priceMap: Record<string, number> = {};
-        for (const s of next) {
-          if (typeof s.basePriceINR === "number") priceMap[s.id] = s.basePriceINR;
-        }
-        if (typeof window !== "undefined") {
-          fetch("/api/studio-settings", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ servicePrices: priceMap }),
-          }).catch(() => {});
-        }
+        persistServicesCatalog(next);
         return next;
       });
     },
-    []
+    [persistServicesCatalog]
+  );
+
+  const addServiceItem = useCallback(
+    (item: ServiceDefinition) => {
+      setServices((prev) => {
+        const next = [...prev, item];
+        persistServicesCatalog(next);
+        return next;
+      });
+    },
+    [persistServicesCatalog]
+  );
+
+  const updateServiceItem = useCallback(
+    (serviceId: string, patch: Partial<ServiceDefinition>) => {
+      setServices((prev) => {
+        const next = prev.map((s) => (s.id === serviceId ? { ...s, ...patch } : s));
+        persistServicesCatalog(next);
+        return next;
+      });
+    },
+    [persistServicesCatalog]
+  );
+
+  const deleteServiceItem = useCallback(
+    (serviceId: string) => {
+      setServices((prev) => {
+        const next = prev.filter((s) => s.id !== serviceId);
+        persistServicesCatalog(next);
+        return next;
+      });
+    },
+    [persistServicesCatalog]
   );
 
   // Add / Remove Holidays (Persisted to MongoDB via /api/studio-settings)
@@ -1184,10 +1323,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         submitLeaveRequest,
         updateLeaveStatus,
         bookings,
+        publicActiveEditsCount,
+        availabilityLoaded,
         syncLiveBookings,
         isSyncing,
         lastSyncedAt,
         addBooking,
+        addBookingSynced,
         updateBooking,
         deleteBooking,
         updateBookingStatus,
@@ -1205,6 +1347,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         deleteInvoice,
         services,
         updateServicePrice,
+        addServiceItem,
+        updateServiceItem,
+        deleteServiceItem,
         holidays,
         addHoliday,
         removeHoliday,

@@ -5,8 +5,8 @@ export default function robots(): MetadataRoute.Robots {
     rules: [
       {
         userAgent: "*",
-        allow: ["/", "/book"],
-        disallow: ["/api", "/api/*"],
+        allow: ["/"],
+        disallow: ["/api", "/api/*", "/os", "/os/*"],
       },
     ],
     sitemap: "https://book.rsegnr.in/sitemap.xml",
