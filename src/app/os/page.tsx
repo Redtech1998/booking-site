@@ -1134,12 +1134,28 @@ export default function RseOsPage() {
     }).length;
   }, [activities, currentUser, currentPerms.canViewAllBookings, lastSeenNotifIso]);
 
-  // Filtered Bookings for Workspace (Respects canViewAllBookings permission!)
+  // Current IST Year-Month ("YYYY-MM") for isolating editor workload strictly to current month
+  const currentMonthYm = useMemo(() => {
+    try {
+      return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }).slice(0, 7);
+    } catch {
+      return new Date().toISOString().slice(0, 7);
+    }
+  }, []);
+
+  const isCurrentOrPastMonthTask = (b: Booking): boolean => {
+    const ym = (b.slotDate || b.eventDate || "").slice(0, 7);
+    if (!ym) return true;
+    return ym <= currentMonthYm;
+  };
+
+  // Filtered Bookings for Workspace (Respects canViewAllBookings + current-month editor isolation!)
   const filteredBookings = useMemo(() => {
     return bookings
       .filter((b) => {
         if (!currentPerms.canViewAllBookings && currentUser) {
           if (b.assignedTo !== currentUser.id) return false;
+          if (!isCurrentOrPastMonthTask(b)) return false;
         }
         const couple = (b.coupleNames || "").toLowerCase();
         const studio = (b.studioOrClient || "").toLowerCase();
@@ -1157,9 +1173,9 @@ export default function RseOsPage() {
         return matchQuery && matchRegion && matchEditor;
       })
       .sort((a, b) => new Date(a.slotDate || 0).getTime() - new Date(b.slotDate || 0).getTime());
-  }, [bookings, searchQuery, regionFilter, selectedEditorFilter, currentPerms.canViewAllBookings, currentPerms.canViewClientContacts, currentUser]);
+  }, [bookings, searchQuery, regionFilter, selectedEditorFilter, currentPerms.canViewAllBookings, currentPerms.canViewClientContacts, currentUser, currentMonthYm]);
 
-  // Filtered Bookings for Complete Register View (Respects canViewAllBookings permission!)
+  // Filtered Bookings for Complete Register View (Respects canViewAllBookings + current-month editor isolation!)
   const filteredCalendarBookings = useMemo(() => {
     const today = new Date().toISOString().split("T")[0];
     const tomorrow = new Date(Date.now() + 86400000).toISOString().split("T")[0];
@@ -1168,6 +1184,7 @@ export default function RseOsPage() {
       .filter((b) => {
         if (!currentPerms.canViewAllBookings && currentUser) {
           if (b.assignedTo !== currentUser.id) return false;
+          if (!isCurrentOrPastMonthTask(b)) return false;
         }
         const couple = (b.coupleNames || "").toLowerCase();
         const studio = (b.studioOrClient || "").toLowerCase();
@@ -1203,15 +1220,22 @@ export default function RseOsPage() {
         return true;
       })
       .sort((a, b) => new Date(a.slotDate || 0).getTime() - new Date(b.slotDate || 0).getTime());
-  }, [bookings, searchQuery, bookingStatusFilter, currentPerms.canViewAllBookings, currentPerms.canViewClientContacts, currentUser]);
+  }, [bookings, searchQuery, bookingStatusFilter, currentPerms.canViewAllBookings, currentPerms.canViewClientContacts, currentUser, currentMonthYm]);
 
-  // Employee tasks hook (must be declared at top level to obey rules of hooks)
+  // Employee tasks hook: strictly current month & carry-overs; future-month advance tasks unlock next month
   const myTasks = useMemo(() => {
     if (!currentUser) return [];
     return bookings
-      .filter((b) => b.assignedTo === currentUser.id)
+      .filter((b) => b.assignedTo === currentUser.id && isCurrentOrPastMonthTask(b))
       .sort((a, b) => new Date(a.deliveryDate || 0).getTime() - new Date(b.deliveryDate || 0).getTime());
-  }, [bookings, currentUser?.id]);
+  }, [bookings, currentUser?.id, currentMonthYm]);
+
+  const myAdvanceFutureTasksCount = useMemo(() => {
+    if (!currentUser) return 0;
+    return bookings.filter(
+      (b) => b.assignedTo === currentUser.id && !isCurrentOrPastMonthTask(b)
+    ).length;
+  }, [bookings, currentUser?.id, currentMonthYm]);
 
   // Download System Backup (JSON)
   const handleDownloadBackup = () => {
@@ -2169,6 +2193,15 @@ export default function RseOsPage() {
                           {workspaceProjects.filter((b) => b.status === "delivered_done").length}
                         </span>
                       </div>
+                      {!currentPerms.canViewAllBookings && myAdvanceFutureTasksCount > 0 && (
+                        <>
+                          <div className="h-7 w-px bg-[#E4E1DA]" />
+                          <div className="px-3 py-1 rounded-xl bg-[#FAF9F6] border border-[#E4E1DA] text-[11px] text-[#6E6E73]">
+                            📅 આવતા મહિનાઓનું શેડ્યૂલ વર્ક:{" "}
+                            <strong className="text-[#6B2E4C]">{myAdvanceFutureTasksCount}</strong> (તે મહિને આપોઆપ ખુલશે)
+                          </div>
+                        </>
+                      )}
                     </div>
 
                     {/* Mobile Search Fallback */}
