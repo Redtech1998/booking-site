@@ -73,6 +73,10 @@ export async function POST(req: NextRequest) {
       id: "default",
       servicePrices:
         incoming.servicePrices !== undefined ? incoming.servicePrices : existing.servicePrices,
+      servicesCatalog:
+        incoming.servicesCatalog !== undefined
+          ? incoming.servicesCatalog
+          : existing.servicesCatalog,
       holidays: incoming.holidays !== undefined ? incoming.holidays : existing.holidays,
       updatedAt: new Date().toISOString(),
     };

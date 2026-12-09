@@ -9,6 +9,9 @@ import { INDIAN_SERVICES } from "@/data/servicesData";
 import MonthlyCalendarView from "@/components/os/MonthlyCalendarView";
 import ClientLedgerModal from "@/components/os/ClientLedgerModal";
 import AiAdvisorPanel from "@/components/os/AiAdvisorPanel";
+import ServicesMasterCard from "@/components/os/ServicesMasterCard";
+import CreateInvoiceModal from "@/components/os/CreateInvoiceModal";
+import TaxInvoiceModal from "@/components/os/TaxInvoiceModal";
 import {
   getEffectivePermissions,
   getRoleDefaultPermissions,
@@ -186,6 +189,9 @@ export default function RseOsPage() {
     deleteInvoice,
     services,
     updateServicePrice,
+    addServiceItem,
+    updateServiceItem,
+    deleteServiceItem,
     holidays,
     addHoliday,
     removeHoliday,
@@ -299,14 +305,12 @@ export default function RseOsPage() {
   const [loginError, setLoginError] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
 
-  // Inline Leave Review & Service Pricing edit state (replaces browser prompt())
+  // Inline Leave Review edit state (replaces browser prompt())
   const [reviewingLeave, setReviewingLeave] = useState<{
     id: string;
     action: "approved" | "rejected";
     note: string;
   } | null>(null);
-  const [editingServicePriceId, setEditingServicePriceId] = useState<string | null>(null);
-  const [editingServicePriceValue, setEditingServicePriceValue] = useState<string>("");
 
   // Apple device view mode: "mac" (Desktop Workstation) vs "iphone" (iOS Mobile)
   const [devicePreviewMode, setDevicePreviewMode] = useState<"mac" | "iphone">("mac");
@@ -2642,7 +2646,7 @@ export default function RseOsPage() {
                     <span>સત્તાવાર ઇન્વોઇસ & બિલિંગ આર્કાઇવ (10+ Years Cloud Invoices)</span>
                   </h3>
                   <p className="text-xs text-[#8E8E93]">
-                    MongoDB Atlas ક્લાઉડમાં કાયમ માટે સચવાયેલા تمام બિલ, ૫૦% એડવાન્સ, બાકી રકમ અને PDF ડાઉનલોડ
+                    MongoDB Atlas ક્લાઉડમાં કાયમ માટે સચવાયેલા તમામ બિલ, ૫૦% એડવાન્સ, બાકી રકમ અને PDF ડાઉનલોડ
                   </p>
                 </div>
                 <div className="flex items-center space-x-2">
@@ -3499,95 +3503,13 @@ export default function RseOsPage() {
                 </div>
               </div>
 
-              {/* Service Pricing Manager */}
-              <div className="apple-glass-card rounded-2xl p-5 space-y-4">
-                <div className="border-b border-[#E5E5EA] pb-2">
-                  <h3 className="text-sm font-bold text-[#1C1C1E]">
-                    સર્વિસ પ્રાઇસિંગ મેનેજર (Wedding Packages)
-                  </h3>
-                  <p className="text-xs text-[#8E8E93]">
-                    વેબસાઇટ પર દેખાતા વિવિધ પેકેજોના બેઝિક ભાવ અહીંથી બદલો
-                  </p>
-                </div>
-
-                <div className="space-y-2 max-h-[460px] overflow-y-auto">
-                  {services.map((srv) => (
-                    <div
-                      key={srv.id}
-                      className="p-3 rounded-xl border border-[#E5E5EA] bg-white flex items-center justify-between text-xs"
-                    >
-                      <div>
-                        <p className="font-bold text-[#1C1C1E]">{srv.name}</p>
-                        <p className="text-2xs text-[#8E8E93]">
-                          એડિટર: {srv.editorDays} દિવસ • ડિલિવરી: {srv.clientDays} દિવસ •{" "}
-                          <span className="font-semibold text-[#6B2E4C]">
-                            {srv.pricingType === "per_minute"
-                              ? "પ્રતિ મિનિટ રેટ"
-                              : srv.pricingType === "per_hour"
-                              ? "પ્રતિ કલાક રેટ"
-                              : srv.category === "reel"
-                              ? "પ્રતિ રીલ રેટ"
-                              : "ફિક્સ / યુનિટ"}
-                          </span>
-                        </p>
-                      </div>
-
-                      <div className="flex items-center space-x-2">
-                        {editingServicePriceId === srv.id ? (
-                          <div className="flex items-center space-x-1.5">
-                            <span className="text-xs text-[#8E8E93]">₹</span>
-                            <input
-                              type="number"
-                              autoFocus
-                              min={0}
-                              value={editingServicePriceValue}
-                              onChange={(e) => setEditingServicePriceValue(e.target.value)}
-                              className="w-24 px-2 py-1 rounded-lg border border-[#6B2E4C] bg-white font-mono text-xs text-[#1C1C1E] focus:outline-none"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const parsed = Number(editingServicePriceValue);
-                                if (!isNaN(parsed) && parsed >= 0) {
-                                  updateServicePrice(srv.id, parsed);
-                                }
-                                setEditingServicePriceId(null);
-                              }}
-                              className="px-2 py-1 rounded-lg bg-[#6B2E4C] text-white text-2xs font-bold hover:bg-[#58243E] cursor-pointer"
-                            >
-                              Save
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setEditingServicePriceId(null)}
-                              className="px-2 py-1 rounded-lg border border-[#D1D1D6] text-2xs text-[#636366] hover:text-[#1C1C1E] cursor-pointer"
-                            >
-                              ✕
-                            </button>
-                          </div>
-                        ) : (
-                          <>
-                            <span className="font-mono font-bold text-[#1C1C1E]">
-                              ₹{(srv.basePriceINR || 0).toLocaleString("en-IN")}
-                            </span>
-                            <button
-                              type="button"
-                              aria-label={`${srv.name} ભાવ બદલો`}
-                              onClick={() => {
-                                setEditingServicePriceId(srv.id);
-                                setEditingServicePriceValue(String(srv.basePriceINR || 0));
-                              }}
-                              className="p-1.5 rounded-lg text-[#8E8E93] hover:text-[#1C1C1E] hover:bg-black/[0.04] cursor-pointer"
-                            >
-                              <Edit2 className="h-3.5 w-3.5" />
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
+              {/* Service Pricing & MyBillBook Items Master */}
+              <ServicesMasterCard
+                services={services}
+                onAddService={addServiceItem}
+                onUpdateService={updateServiceItem}
+                onDeleteService={deleteServiceItem}
+              />
             </div>
           )}
 
@@ -6307,542 +6229,37 @@ export default function RseOsPage() {
         </div>
       )}
 
-      {/* MODAL 9: CREATE / GENERATE OFFICIAL INVOICE */}
+      {/* MODAL 9: CREATE / GENERATE OFFICIAL TAX INVOICE (MyBillBook Format) */}
       {(invoiceModalBooking || showNewInvoiceModal) && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4 overflow-y-auto">
-          <div className="apple-glass-card w-full max-w-2xl p-6 rounded-3xl space-y-4 shadow-2xl bg-white text-xs my-8">
-            <div className="flex items-center justify-between border-b border-[#E5E5EA] pb-3">
-              <h3 className="font-bold text-sm text-[#1C1C1E] flex items-center space-x-2">
-                <FileText className="h-4 w-4 text-[#6B2E4C]" />
-                <span>સત્તાવાર RSE ઇન્વોઇસ બનાવો (Generate Official Invoice)</span>
-              </h3>
-              <button
-                onClick={() => {
-                  setInvoiceModalBooking(null);
-                  setShowNewInvoiceModal(false);
-                }}
-                className="text-[#8E8E93] hover:text-[#1C1C1E] font-bold"
-              >
-                ✕
-              </button>
-            </div>
-
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                const form = e.currentTarget;
-                const fd = new FormData(form);
-
-                const clientName = fd.get("clientName") as string;
-                const studioName = fd.get("studioName") as string;
-                const phone = fd.get("phone") as string;
-                const invoiceNumber = fd.get("invoiceNumber") as string;
-                const issueDate = fd.get("issueDate") as string;
-                const dueDate = fd.get("dueDate") as string;
-                const itemDesc = fd.get("itemDesc") as string;
-                const itemDuration = fd.get("itemDuration") as string;
-                const totalAmount = parseFloat(fd.get("totalAmount") as string) || 0;
-                const advancePaid = parseFloat(fd.get("advancePaid") as string) || 0;
-                const balanceDue = Math.max(0, totalAmount - advancePaid);
-                const notes = fd.get("notes") as string;
-
-                const newInvoice: Omit<Invoice, "id" | "createdAt"> = {
-                  invoiceNumber,
-                  bookingId: invoiceModalBooking?.id,
-                  bookingCode: invoiceModalBooking?.code,
-                  clientName,
-                  studioName,
-                  phone,
-                  issueDate,
-                  dueDate,
-                  items: [
-                    {
-                      id: `item_${Date.now()}`,
-                      description: itemDesc,
-                      duration: itemDuration,
-                      unitPrice: totalAmount,
-                      quantity: 1,
-                      amount: totalAmount,
-                    },
-                  ],
-                  subtotal: totalAmount,
-                  discount: 0,
-                  totalAmount,
-                  advancePaid,
-                  balanceDue,
-                  status: balanceDue <= 0 ? "paid" : advancePaid > 0 ? "partially_paid" : "unpaid",
-                  currency: "INR",
-                  notes: notes || "All exports are delivered in ProRes 422 / 4K. Balance 50% due before master delivery.",
-                  bankDetails: {
-                    accountName: "RSE Post Production House",
-                    accountNumber: "50200088991122",
-                    ifsc: "HDFC0001234",
-                    bankName: "HDFC Bank, Gandhinagar",
-                    upiId: "rse.edit@upi",
-                  },
-                };
-
-                const saved = await addInvoice(newInvoice);
-                setInvoiceModalBooking(null);
-                setShowNewInvoiceModal(false);
-                setSelectedInvoiceForView(saved);
-              }}
-              className="space-y-4"
-            >
-              {/* Row 1: Invoice No, Issue Date, Due Date */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-2xs font-bold text-[#8E8E93] uppercase mb-1">
-                    ઇન્વોઇસ નંબર *
-                  </label>
-                  <input
-                    type="text"
-                    name="invoiceNumber"
-                    required
-                    defaultValue={
-                      invoiceModalBooking
-                        ? `RSE/INV/${new Date().getFullYear()}/${invoiceModalBooking.code.replace("RSE/", "")}`
-                        : `RSE/INV/${new Date().getFullYear()}/${Math.floor(100 + Math.random() * 900)}`
-                    }
-                    className="w-full px-3 py-2 rounded-xl border border-[#D1D1D6] font-mono font-bold text-[#6B2E4C]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-2xs font-bold text-[#8E8E93] uppercase mb-1">
-                    ઇશ્યુ તારીખ *
-                  </label>
-                  <input
-                    type="date"
-                    name="issueDate"
-                    required
-                    defaultValue={new Date().toISOString().split("T")[0]}
-                    className="w-full px-3 py-2 rounded-xl border border-[#D1D1D6] font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-2xs font-bold text-[#8E8E93] uppercase mb-1">
-                    ડ્યુ ડેટ (Due Date)
-                  </label>
-                  <input
-                    type="date"
-                    name="dueDate"
-                    defaultValue={new Date(Date.now() + 7 * 86400000).toISOString().split("T")[0]}
-                    className="w-full px-3 py-2 rounded-xl border border-[#D1D1D6] font-mono"
-                  />
-                </div>
-              </div>
-
-              {/* Row 2: Client Name, Studio Name, WhatsApp Phone */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-2xs font-bold text-[#8E8E93] uppercase mb-1">
-                    ક્લાયન્ટ / કપલ નામ *
-                  </label>
-                  <input
-                    type="text"
-                    name="clientName"
-                    required
-                    defaultValue={invoiceModalBooking?.coupleNames || ""}
-                    placeholder="દા.ત. Karan & Tanya"
-                    className="w-full px-3 py-2 rounded-xl border border-[#D1D1D6]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-2xs font-bold text-[#8E8E93] uppercase mb-1">
-                    સ્ટુડિયો / પ્રોડક્શન
-                  </label>
-                  <input
-                    type="text"
-                    name="studioName"
-                    defaultValue={invoiceModalBooking?.studioOrClient || ""}
-                    placeholder="દા.ત. Lumina Films"
-                    className="w-full px-3 py-2 rounded-xl border border-[#D1D1D6]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-2xs font-bold text-[#8E8E93] uppercase mb-1">
-                    WhatsApp ફોન *
-                  </label>
-                  <input
-                    type="tel"
-                    name="phone"
-                    required
-                    defaultValue={invoiceModalBooking?.phone || ""}
-                    placeholder="+91 98765 43210"
-                    className="w-full px-3 py-2 rounded-xl border border-[#D1D1D6] font-mono"
-                  />
-                </div>
-              </div>
-
-              {/* Row 3: Deliverable & Duration Calculation */}
-              <div className="p-3.5 rounded-2xl bg-[#F8F7F4] border border-[#E5E5EA] space-y-3">
-                <span className="text-2xs font-bold text-[#6B2E4C] uppercase tracking-wider block">
-                  સર્વિસ વિગત & રેટ કેલ્ક્યુલેશન (Service Item)
-                </span>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div className="sm:col-span-2">
-                    <label className="block text-2xs font-bold text-[#8E8E93] uppercase mb-1">
-                      સર્વિસ નામ / ડિસ્ક્રિપ્શન *
-                    </label>
-                    <input
-                      type="text"
-                      name="itemDesc"
-                      required
-                      defaultValue={
-                        invoiceModalBooking
-                          ? invoiceModalBooking.packageType || invoiceModalBooking.serviceId
-                          : "Wedding Highlight (3 to 5 min) - Color Graded"
-                      }
-                      className="w-full px-3 py-2 rounded-xl border border-[#D1D1D6] bg-white font-medium"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-2xs font-bold text-[#8E8E93] uppercase mb-1">
-                      ડ્યુરેશન (MM:SS અથવા HH:MM)
-                    </label>
-                    <input
-                      type="text"
-                      name="itemDuration"
-                      defaultValue={
-                        invoiceModalBooking?.notes?.includes(":")
-                          ? invoiceModalBooking.notes
-                          : "05:40"
-                      }
-                      placeholder="દા.ત. 05:40"
-                      className="w-full px-3 py-2 rounded-xl border border-[#D1D1D6] bg-white font-mono font-bold text-[#6B2E4C]"
-                    />
-                  </div>
-                </div>
-
-                {/* Amounts Breakdown */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                  <div>
-                    <label className="block text-2xs font-bold text-[#8E8E93] uppercase mb-1">
-                      કુલ રકમ (Total Amount INR) *
-                    </label>
-                    <input
-                      type="number"
-                      name="totalAmount"
-                      required
-                      defaultValue={
-                        invoiceModalBooking?.pricing?.totalAmount ||
-                        (invoiceModalBooking ? 7089 : 12500)
-                      }
-                      className="w-full px-3 py-2 rounded-xl border border-[#D1D1D6] bg-white font-mono font-extrabold text-sm text-[#1C1C1E]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-2xs font-bold text-[#8E8E93] uppercase mb-1">
-                      મળેલ ૫૦% એડવાન્સ રકમ (Advance Paid INR)
-                    </label>
-                    <input
-                      type="number"
-                      name="advancePaid"
-                      defaultValue={
-                        invoiceModalBooking?.pricing?.advanceAmount ||
-                        (invoiceModalBooking?.pricing?.advancePaid
-                          ? Math.round((invoiceModalBooking?.pricing?.totalAmount || 0) * 0.5)
-                          : 0)
-                      }
-                      className="w-full px-3 py-2 rounded-xl border border-[#D1D1D6] bg-white font-mono font-bold text-sm text-emerald-700"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Notes */}
-              <div>
-                <label className="block text-2xs font-bold text-[#8E8E93] uppercase mb-1">
-                  ઇન્વોઇસ નોટ્સ / શરતો
-                </label>
-                <textarea
-                  name="notes"
-                  rows={2}
-                  defaultValue="All exports are delivered in ProRes 422 / 4K. Balance 50% must be cleared before master release. Payment via UPI / Bank Transfer."
-                  className="w-full px-3 py-2 rounded-xl border border-[#D1D1D6] text-xs"
-                />
-              </div>
-
-              {/* Action Buttons */}
-              <div className="flex justify-end space-x-2 pt-3 border-t border-[#E5E5EA]">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setInvoiceModalBooking(null);
-                    setShowNewInvoiceModal(false);
-                  }}
-                  className="px-4 py-2 rounded-xl border border-[#D1D1D6] text-xs font-semibold hover:bg-[#F8F7F4]"
-                >
-                  રદ્દ કરો
-                </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2 rounded-xl bg-[#6B2E4C] hover:bg-[#58243E] text-white font-bold text-xs shadow-md flex items-center space-x-1.5"
-                >
-                  <FileText className="h-3.5 w-3.5" />
-                  <span>💾 ક્લાઉડમાં સેવ કરો & બિલ જુઓ</span>
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+        <CreateInvoiceModal
+          bookings={bookings}
+          clients={clients}
+          invoices={invoices}
+          services={services}
+          initialBookingId={invoiceModalBooking?.id}
+          onClose={() => {
+            setInvoiceModalBooking(null);
+            setShowNewInvoiceModal(false);
+          }}
+          onCreateInvoice={addInvoice}
+          onCreated={(saved) => {
+            setInvoiceModalBooking(null);
+            setShowNewInvoiceModal(false);
+            setSelectedInvoiceForView(saved);
+          }}
+        />
       )}
 
-      {/* MODAL 10: OFFICIAL RSE PRINTABLE INVOICE / PDF VIEWER */}
+      {/* MODAL 10: OFFICIAL RED SMILE ENTERTAINMENTS PRINTABLE TAX INVOICE */}
       {selectedInvoiceForView && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-md p-2 sm:p-4 overflow-y-auto">
-          {/* Print CSS styling embedded cleanly */}
-          <style dangerouslySetInnerHTML={{
-            __html: `
-              @media print {
-                body * { visibility: hidden !important; }
-                #printableInvoiceArea, #printableInvoiceArea * { visibility: visible !important; }
-                #printableInvoiceArea {
-                  position: fixed !important;
-                  left: 0 !important;
-                  top: 0 !important;
-                  width: 100% !important;
-                  margin: 0 !important;
-                  padding: 32px !important;
-                  background: white !important;
-                  box-shadow: none !important;
-                  border: none !important;
-                }
-                .no-print { display: none !important; }
-              }
-            `
-          }} />
-
-          <div className="w-full max-w-3xl my-6 flex flex-col space-y-3">
-            {/* Top Toolbar (Hidden when printing) */}
-            <div className="no-print apple-glass-card bg-white p-3 rounded-2xl flex items-center justify-between shadow-lg">
-              <div className="flex items-center space-x-2">
-                <span className="font-bold text-xs text-[#1C1C1E]">
-                  ઇન્વોઇસ: <span className="font-mono text-[#6B2E4C]">{selectedInvoiceForView.invoiceNumber}</span>
-                </span>
-                <span
-                  className={`px-2 py-0.5 rounded-full text-2xs font-bold uppercase ${
-                    selectedInvoiceForView.status === "paid"
-                      ? "bg-emerald-100 text-emerald-800"
-                      : selectedInvoiceForView.status === "partially_paid"
-                      ? "bg-amber-100 text-amber-800"
-                      : "bg-red-100 text-red-800"
-                  }`}
-                >
-                  {selectedInvoiceForView.status === "paid"
-                    ? "PAID"
-                    : selectedInvoiceForView.status === "partially_paid"
-                    ? "50% ADVANCE PAID"
-                    : "PAYMENT DUE"}
-                </span>
-              </div>
-
-              <div className="flex items-center space-x-2">
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="px-3.5 py-1.5 rounded-xl bg-[#6B2E4C] hover:bg-[#58243E] text-white text-xs font-bold transition flex items-center space-x-1.5 shadow-sm"
-                >
-                  <Printer className="h-3.5 w-3.5" />
-                  <span>🖨️ બિલ પ્રિન્ટ / Save as PDF</span>
-                </button>
-                {selectedInvoiceForView.phone && (
-                  <a
-                    href={`https://wa.me/${selectedInvoiceForView.phone.replace(/[^0-9]/g, "")}?text=${encodeURIComponent(
-                      `નમસ્તે ${selectedInvoiceForView.clientName},\nRSE પોસ્ટ પ્રોડક્શન તરફથી ઇન્વોઇસ #${selectedInvoiceForView.invoiceNumber}:\nકુલ રકમ: ₹${selectedInvoiceForView.totalAmount}\nમળેલ એડવાન્સ: ₹${selectedInvoiceForView.advancePaid}\nબાકી રકમ: ₹${selectedInvoiceForView.balanceDue}\nથેન્ક યુ! - RSE Studio`
-                    )}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center space-x-1"
-                  >
-                    <span>WA Share</span>
-                  </a>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setSelectedInvoiceForView(null)}
-                  className="px-3 py-1.5 rounded-xl border border-[#D1D1D6] bg-white text-xs font-semibold text-[#8E8E93] hover:text-[#1C1C1E]"
-                >
-                  ✕ બંધ કરો
-                </button>
-              </div>
-            </div>
-
-            {/* Official A4 Paper Invoice Sheet */}
-            <div
-              id="printableInvoiceArea"
-              className="bg-white p-8 sm:p-10 rounded-3xl border border-[#E5E5EA] shadow-2xl text-[#1C1C1E] space-y-6 font-sans"
-            >
-              {/* Header Letterhead */}
-              <div className="flex items-start justify-between border-b-2 border-[#6B2E4C] pb-6">
-                <div>
-                  <div className="flex items-center space-x-2">
-                    <span className="h-8 w-8 rounded-xl bg-[#6B2E4C] text-white flex items-center justify-center font-bold text-sm">
-                      R
-                    </span>
-                    <h1 className="text-xl font-extrabold tracking-tight text-[#1C1C1E]">
-                      RSE POST PRODUCTION HOUSE
-                    </h1>
-                  </div>
-                  <p className="text-2xs font-semibold text-[#6B2E4C] uppercase tracking-wider mt-1">
-                    Boutique Wedding Video Editing & Cinema 4K Color Grading
-                  </p>
-                  <p className="text-xs text-[#8E8E93] mt-1">
-                    Gandhinagar, Gujarat, India • Email: Keyur@rse-edit.com • Web: book.rsegnr.in
-                  </p>
-                </div>
-                <div className="text-right">
-                  <span className="text-xs font-bold text-[#8E8E93] uppercase tracking-wider block">
-                    TAX INVOICE / બિલ
-                  </span>
-                  <div className="text-base font-mono font-extrabold text-[#6B2E4C] mt-0.5">
-                    {selectedInvoiceForView.invoiceNumber}
-                  </div>
-                  <div className="text-xs text-[#3A3A3C] mt-1">
-                    તારીખ: <span className="font-mono font-semibold">{selectedInvoiceForView.issueDate}</span>
-                  </div>
-                  {selectedInvoiceForView.dueDate && (
-                    <div className="text-2xs text-[#8E8E93]">
-                      ડ્યુ ડેટ: <span className="font-mono">{selectedInvoiceForView.dueDate}</span>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Bill To & Project Reference */}
-              <div className="grid grid-cols-2 gap-6 bg-[#F8F7F4] p-4 rounded-2xl border border-[#E5E5EA]">
-                <div>
-                  <span className="text-2xs font-bold text-[#8E8E93] uppercase tracking-wider block mb-1">
-                    બિલ મેળવનાર (Bill To)
-                  </span>
-                  <div className="font-bold text-sm text-[#1C1C1E]">
-                    {selectedInvoiceForView.clientName}
-                  </div>
-                  {selectedInvoiceForView.studioName && (
-                    <div className="text-xs text-[#6B2E4C] font-semibold mt-0.5">
-                      {selectedInvoiceForView.studioName}
-                    </div>
-                  )}
-                  <div className="text-xs font-mono text-[#3A3A3C] mt-1">
-                    📞 {selectedInvoiceForView.phone}
-                  </div>
-                </div>
-
-                <div className="text-right">
-                  <span className="text-2xs font-bold text-[#8E8E93] uppercase tracking-wider block mb-1">
-                    પ્રોજેક્ટ વિગત (Reference)
-                  </span>
-                  {selectedInvoiceForView.bookingCode && (
-                    <div className="font-mono font-bold text-xs text-[#6B2E4C]">
-                      બુકિંગ કોડ: {selectedInvoiceForView.bookingCode}
-                    </div>
-                  )}
-                  <div className="text-xs text-[#8E8E93] mt-1">
-                    સ્થળ: {selectedInvoiceForView.city || "Gujarat, India"}
-                  </div>
-                  <div className="text-2xs text-[#8E8E93]">
-                    કરન્સી: {selectedInvoiceForView.currency || "INR"}
-                  </div>
-                </div>
-              </div>
-
-              {/* Itemized Table */}
-              <div className="border border-[#E5E5EA] rounded-2xl overflow-hidden">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-[#F8F7F4] text-[#8E8E93] text-2xs uppercase border-b border-[#E5E5EA]">
-                    <tr>
-                      <th className="px-4 py-3 font-bold">#</th>
-                      <th className="px-4 py-3 font-bold">સર્વિસ / ડિસ્ક્રિપ્શન</th>
-                      <th className="px-4 py-3 font-bold text-center">એક્સપોર્ટ ડ્યુરેશન</th>
-                      <th className="px-4 py-3 font-bold text-right">રકમ (INR)</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#E5E5EA]">
-                    {selectedInvoiceForView.items && selectedInvoiceForView.items.length > 0 ? (
-                      selectedInvoiceForView.items.map((item, idx) => (
-                        <tr key={item.id || idx}>
-                          <td className="px-4 py-3 font-mono text-[#8E8E93]">{idx + 1}</td>
-                          <td className="px-4 py-3 font-medium text-[#1C1C1E]">
-                            <div>{item.description}</div>
-                            <div className="text-2xs text-[#8E8E93]">
-                              Cinema Color Graded + Audio Mastered (ProRes 422 / 4K)
-                            </div>
-                          </td>
-                          <td className="px-4 py-3 font-mono font-bold text-center text-[#6B2E4C]">
-                            {item.duration || "Standard"}
-                          </td>
-                          <td className="px-4 py-3 font-mono font-bold text-right text-[#1C1C1E]">
-                            ₹{item.amount?.toLocaleString("en-IN")}
-                          </td>
-                        </tr>
-                      ))
-                    ) : (
-                      <tr>
-                        <td className="px-4 py-3 font-mono text-[#8E8E93]">1</td>
-                        <td className="px-4 py-3 font-medium text-[#1C1C1E]">
-                          વેડિંગ વિડિયો એડિટિંગ અને કલર ગ્રેડિંગ સર્વિસ
-                        </td>
-                        <td className="px-4 py-3 font-mono font-bold text-center text-[#6B2E4C]">-</td>
-                        <td className="px-4 py-3 font-mono font-bold text-right text-[#1C1C1E]">
-                          ₹{selectedInvoiceForView.totalAmount?.toLocaleString("en-IN")}
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-
-              {/* Total Summary Breakdown */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 pt-2">
-                {/* Bank / Payment Info */}
-                <div className="p-4 rounded-2xl bg-[#F8F7F4] border border-[#E5E5EA] space-y-1.5 text-xs">
-                  <span className="text-2xs font-bold text-[#6B2E4C] uppercase tracking-wider block mb-1">
-                    🏦 બેંક એકાઉન્ટ & પેમેન્ટ વિગત
-                  </span>
-                  <div>એકાઉન્ટ: <strong>{selectedInvoiceForView.bankDetails?.accountName || "RSE Post Production House"}</strong></div>
-                  <div>બેંક: <strong>{selectedInvoiceForView.bankDetails?.bankName || "HDFC Bank"}</strong></div>
-                  <div>એકાઉન્ટ નં: <span className="font-mono font-bold">{selectedInvoiceForView.bankDetails?.accountNumber || "50200088991122"}</span></div>
-                  <div>IFSC: <span className="font-mono font-bold">{selectedInvoiceForView.bankDetails?.ifsc || "HDFC0001234"}</span></div>
-                  <div>UPI ID: <span className="font-mono font-bold text-[#6B2E4C]">{selectedInvoiceForView.bankDetails?.upiId || "rse.edit@upi"}</span></div>
-                </div>
-
-                {/* Totals Table */}
-                <div className="space-y-2 text-xs">
-                  <div className="flex justify-between py-1 border-b border-[#E5E5EA]">
-                    <span className="text-[#8E8E93]">કુલ સબટોટલ (Subtotal):</span>
-                    <span className="font-mono font-bold">₹{selectedInvoiceForView.totalAmount?.toLocaleString("en-IN")}</span>
-                  </div>
-                  <div className="flex justify-between py-1 border-b border-[#E5E5EA] text-emerald-700">
-                    <span>મળેલ ૫૦% એડવાન્સ (Advance Paid):</span>
-                    <span className="font-mono font-bold">- ₹{selectedInvoiceForView.advancePaid?.toLocaleString("en-IN")}</span>
-                  </div>
-                  <div className="flex justify-between py-2 border-b-2 border-[#1C1C1E] text-sm font-extrabold text-[#6B2E4C]">
-                    <span>બાકી રકમ (Net Balance Due):</span>
-                    <span className="font-mono">₹{selectedInvoiceForView.balanceDue?.toLocaleString("en-IN")}</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Notes & Authorized Signature */}
-              <div className="flex items-end justify-between pt-6 border-t border-[#E5E5EA]">
-                <div className="max-w-md space-y-1">
-                  <span className="text-2xs font-bold text-[#8E8E93] uppercase">નોંધ / નિયમો:</span>
-                  <p className="text-2xs text-[#8E8E93] leading-relaxed">
-                    {selectedInvoiceForView.notes ||
-                      "All exports are delivered in ProRes 422 / 4K. Balance 50% must be cleared before unwatermarked master release."}
-                  </p>
-                </div>
-                <div className="text-right space-y-1">
-                  <div className="text-xs font-bold text-[#1C1C1E]">RSE Post Production House</div>
-                  <div className="h-10"></div>
-                  <div className="text-2xs text-[#8E8E93] border-t border-[#D1D1D6] pt-1">
-                    Authorized Signatory (Keyur Rao / Nirali Dhorajiya)
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+        <TaxInvoiceModal
+          invoice={selectedInvoiceForView}
+          onClose={() => setSelectedInvoiceForView(null)}
+          onMarkPaid={(updated) => {
+            updateInvoice(updated);
+            setSelectedInvoiceForView(updated);
+          }}
+        />
       )}
 
       {/* MODAL: CLIENT ACCOUNT LEDGER (ખાતાવહી) */}

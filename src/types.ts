@@ -202,10 +202,14 @@ export interface AttendanceRecord {
 export interface InvoiceItem {
   id: string;
   description: string;
+  subDescription?: string;
   duration?: string;     // e.g. "05:40" or "1:25"
+  unit?: string;         // e.g. "UNT", "MIN", "HRS", "REEL"
+  sacCode?: string;      // e.g. "998386"
   unitPrice: number;     // e.g. 1251 or 1550
   quantity: number;      // e.g. 5.67 minutes or 1.42 hours or 1 item
   rateType?: "per_min" | "per_hour" | "fixed";
+  gstPercent?: number;
   amount: number;        // Total line item amount
 }
 
@@ -213,24 +217,29 @@ export type InvoiceStatus = "unpaid" | "partially_paid" | "paid" | "cancelled";
 
 export interface Invoice {
   id: string;
-  invoiceNumber: string;        // e.g. "RSE/INV/2026/001"
+  invoiceNumber: string;        // e.g. "RS/SL/26-27/001"
   bookingId?: string;           // Linked Booking ID
   bookingCode?: string;         // e.g. "RSE/NOV/008"
   clientName: string;           // Couple Name or Photographer
   studioName?: string;          // Studio / Production House Name
   phone: string;                // WhatsApp Number
   email?: string;
+  address?: string;
+  placeOfSupply?: string;
   city?: string;
   country?: string;
   issueDate: string;            // YYYY-MM-DD
+  issueTime?: string;           // e.g. "10:53 AM"
   dueDate?: string;             // YYYY-MM-DD
   items: InvoiceItem[];
   subtotal: number;
   discount: number;
+  gstPercent?: number;          // e.g. 0 or 18
   taxAmount?: number;           // If GST applicable
+  previousBalance?: number;     // Previous pending balance carried from older invoices/slots
   totalAmount: number;
-  advancePaid: number;          // 50% Advance amount
-  balanceDue: number;           // Remaining 50%
+  advancePaid: number;          // Advance / Paid against this invoice
+  balanceDue: number;           // Current net balance due
   status: InvoiceStatus;
   currency: "INR" | "USD" | "GBP" | "EUR";
   notes?: string;

@@ -1,6 +1,6 @@
 import { MongoClient, Db } from "mongodb";
 import { Booking, Invoice, StaffMember, Client, AttendanceRecord, LeaveRequest } from "@/types";
-import { StudioHoliday } from "@/data/servicesData";
+import { StudioHoliday, ServiceDefinition } from "@/data/servicesData";
 
 const uri = process.env.MONGODB_URI || "";
 
@@ -333,6 +333,7 @@ export async function saveLeaveToMongo(leave: LeaveRequest): Promise<boolean> {
 export interface PersistedStudioSettings {
   id: string;
   servicePrices?: Record<string, number>;
+  servicesCatalog?: ServiceDefinition[];
   holidays?: StudioHoliday[];
   updatedAt?: string;
 }

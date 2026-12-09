@@ -24,8 +24,14 @@ module.exports = {
       },
       fontFamily: {
         sans: [
-          "Inter", "-apple-system", "BlinkMacSystemFont",
-          "Segoe UI", "Helvetica Neue", "sans-serif"
+          "Kohinoor Gujarati",
+          "Gujarati Sangam MN",
+          "Noto Sans Gujarati",
+          "-apple-system",
+          "BlinkMacSystemFont",
+          "SF Pro Text",
+          "Inter",
+          "sans-serif"
         ],
       },
       fontSize: {
