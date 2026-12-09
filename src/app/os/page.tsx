@@ -5,13 +5,15 @@ import Link from "next/link";
 import { useApp } from "@/context/AppContext";
 import { convertIndicDigitsToAscii } from "@/lib/phone";
 import { calculateRsePrice, parseDuration } from "@/lib/pricingCalculator";
-import { INDIAN_SERVICES } from "@/data/servicesData";
+import { INDIAN_SERVICES, ServiceDefinition } from "@/data/servicesData";
 import MonthlyCalendarView from "@/components/os/MonthlyCalendarView";
 import ClientLedgerModal from "@/components/os/ClientLedgerModal";
 import AiAdvisorPanel from "@/components/os/AiAdvisorPanel";
 import ServicesMasterCard from "@/components/os/ServicesMasterCard";
 import CreateInvoiceModal from "@/components/os/CreateInvoiceModal";
 import TaxInvoiceModal from "@/components/os/TaxInvoiceModal";
+import ActivitySheetView from "@/components/os/ActivitySheetView";
+import { playStudioNotificationSound, showBrowserNotification } from "@/lib/soundAlerts";
 import {
   getEffectivePermissions,
   getRoleDefaultPermissions,
@@ -75,6 +77,10 @@ import {
   Briefcase,
   ChevronRight,
   ChevronLeft,
+  Bell,
+  Volume2,
+  VolumeX,
+  History,
 } from "lucide-react";
 
 // ─── RSE 8-Stage Production Kanban ──────────────────────────────────
@@ -182,11 +188,14 @@ export default function RseOsPage() {
     rescheduleBooking,
     sendFootageReminder,
     clients,
+    findClientByPhone,
     updateClientWhatsAppGroup,
     invoices,
     addInvoice,
     updateInvoice,
     deleteInvoice,
+    activities,
+    logActivity,
     services,
     updateServicePrice,
     addServiceItem,
@@ -196,6 +205,7 @@ export default function RseOsPage() {
     addHoliday,
     removeHoliday,
     calculateDeliveryDate,
+    getSlotAvailability,
     findNextAvailableSlot,
     lastSyncedAt,
   } = useApp();
@@ -304,6 +314,87 @@ export default function RseOsPage() {
     return getWhatsAppStageMessage(booking, undefined, false);
   };
 
+  // Resolve WhatsApp Group Link either directly on booking OR from synced client profile
+  const getClientWhatsAppGroupUrl = (booking: Booking): string | undefined => {
+    if (booking.whatsappGroupUrl && booking.whatsappGroupUrl.trim()) {
+      return booking.whatsappGroupUrl.trim();
+    }
+    const matchedClient = findClientByPhone(booking.phone);
+    return matchedClient?.whatsappGroupUrl?.trim() || undefined;
+  };
+
+  // Auto-copy message & open WhatsApp Group (since chat.whatsapp.com URLs don't support ?text= param)
+  const sendToWhatsAppGroup = (groupUrl: string, message: string) => {
+    try {
+      navigator.clipboard?.writeText(message).catch(() => {});
+    } catch {}
+    setSyncNotice("✓ મેસેજ કોપી થઈ ગયો છે! WhatsApp ગ્રુપમાં પેસ્ટ (Cmd+V) કરી Send દબાવો.");
+    setTimeout(() => setSyncNotice(null), 5000);
+    window.open(groupUrl, "_blank", "noopener,noreferrer");
+  };
+
+  // Direct Email for Foreign / Email Clients (Zoho SMTP)
+  const [sendingEmailId, setSendingEmailId] = useState<string | null>(null);
+  const sendClientWorkLinkEmail = async (booking: Booking, workLinkOverride?: string) => {
+    if (!booking.email) {
+      setSyncNotice("⚠️ આ ક્લાયન્ટનું ઈમેઇલ એડ્રેસ ઉમેરેલ નથી.");
+      setTimeout(() => setSyncNotice(null), 3500);
+      return;
+    }
+    setSendingEmailId(booking.id);
+    try {
+      const workLink = workLinkOverride || booking.frameIoLink || booking.onlineDriveLink || booking.rawLink || "";
+      const res = await fetch("/api/send-confirmation", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "work_link_email",
+          clientEmail: booking.email,
+          bookingCode: booking.code,
+          clientName: booking.coupleNames,
+          studioName: booking.studioOrClient,
+          deliveryDate: booking.deliveryDate,
+          workLink,
+        }),
+      });
+      if (res.ok) {
+        logActivity({
+          type: "email_sent",
+          bookingId: booking.id,
+          bookingCode: booking.code,
+          clientName: booking.coupleNames,
+          studioName: booking.studioOrClient,
+          title: `ક્લાયન્ટને કામની લિંક Email મોકલાયો (${booking.code})`,
+          detail: `${booking.email}${workLink ? ` · ${workLink}` : ""}`,
+        });
+        setSyncNotice(`✓ ${booking.email} પર કામની લિંક Email મોકલાયો!`);
+      } else {
+        setSyncNotice("⚠️ Email મોકલવામાં એરર આવ્યો.");
+      }
+    } catch {
+      setSyncNotice("⚠️ નેટવર્ક એરર: Email મોકલાયો નહીં.");
+    } finally {
+      setSendingEmailId(null);
+      setTimeout(() => setSyncNotice(null), 4000);
+    }
+  };
+
+  // Notification Bell + Sound Alert State
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
+  const [showNotifPopover, setShowNotifPopover] = useState<boolean>(false);
+  const [lastSeenNotifIso, setLastSeenNotifIso] = useState<string>(() => new Date().toISOString());
+  const sessionBootIsoRef = useRef<string>(new Date().toISOString());
+  const seenAlertIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    try {
+      const savedSound = localStorage.getItem("rse_sound_alerts");
+      if (savedSound === "false") setSoundEnabled(false);
+      const savedSeen = localStorage.getItem("rse_last_seen_notif");
+      if (savedSeen) setLastSeenNotifIso(savedSeen);
+    } catch {}
+  }, []);
+
   const getWhatsAppUrl = (phoneStr: string, message: string): string => {
     const cleanPhone = convertIndicDigitsToAscii(phoneStr || "").replace(/\D/g, "");
     const waPhone = cleanPhone.startsWith("91")
@@ -334,11 +425,21 @@ export default function RseOsPage() {
   // Admin Navigation Tabs:
   // "kanban" (Work Pipeline) | "calendar" (All Bookings & Slots) | "invoices" (Billing Archive) | "staff" (Editors) | "settings" (Backup & Pricing)
   const [adminTab, setAdminTab] = useState<
-    "kanban" | "calendar" | "invoices" | "staff" | "settings" | "leaves" | "clients" | "my_desk" | "ai_advisor"
+    "kanban" | "calendar" | "invoices" | "staff" | "settings" | "leaves" | "clients" | "my_desk" | "ai_advisor" | "activity"
   >("kanban");
   const [calendarSubView, setCalendarSubView] = useState<"month" | "list">("month");
   const [selectedClientForLedger, setSelectedClientForLedger] = useState<Client | null>(null);
   const kanbanScrollRef = useRef<HTMLDivElement | null>(null);
+
+  // Quick Add Service inline inside New Booking Modal + Client Correction note input
+  const [showQuickServiceInModal, setShowQuickServiceInModal] = useState(false);
+  const [quickSrvName, setQuickSrvName] = useState("");
+  const [quickSrvUnit, setQuickSrvUnit] = useState<"UNT" | "MIN" | "HRS" | "REEL">("UNT");
+  const [quickSrvRate, setQuickSrvRate] = useState("5000");
+  const [quickSrvDays, setQuickSrvDays] = useState("4");
+  const [quickCorrectionNote, setQuickCorrectionNote] = useState("");
+  const [digestStatusMsg, setDigestStatusMsg] = useState<string | null>(null);
+  const [isSendingDigest, setIsSendingDigest] = useState(false);
 
   // Invoices & Billing Archive State
   const [selectedInvoiceForView, setSelectedInvoiceForView] = useState<Invoice | null>(null);
@@ -508,7 +609,7 @@ export default function RseOsPage() {
     days = 5,
     method: "courier" | "online" = formDeliveryMethod,
     serviceId = "manual_custom"
-  ) => calculateDeliveryDate(serviceId, dateStr, method, Math.max(1, Math.round(days)));
+  ) => calculateDeliveryDate(serviceId, dateStr, method, Math.max(0, Math.round(days)));
 
   // Services filtered automatically for the currently selected Region (Indian vs Foreign)
   const activeRegionServices = services.filter((s) => s.region === formRegion);
@@ -542,7 +643,7 @@ export default function RseOsPage() {
           : matchedMaster.category === "reel"
           ? "રીલ"
           : "યુનિટ";
-      const days = matchedMaster.clientDays || 5;
+      const days = matchedMaster.clientDays ?? 5;
       setFormUnits(defaultUnits);
       setFormUnitRate(unitRate);
       setFormUnitLabel(unitLbl);
@@ -985,6 +1086,51 @@ export default function RseOsPage() {
   const currentPerms = useMemo(() => getEffectivePermissions(currentUser), [currentUser]);
   const isSuperAdmin = isSuperAdminUser(currentUser);
 
+  useEffect(() => {
+    if (!currentUser || !activities.length) return;
+    const fresh = activities.filter(
+      (a) => a.createdAt > sessionBootIsoRef.current && !seenAlertIdsRef.current.has(a.id)
+    );
+    if (fresh.length === 0) return;
+
+    fresh.forEach((a) => seenAlertIdsRef.current.add(a.id));
+    const latest = fresh[0];
+    const isRelevant =
+      currentPerms.canViewAllBookings ||
+      latest.targetStaffId === currentUser.id ||
+      latest.actorId === currentUser.id;
+    if (!isRelevant) return;
+
+    const kind =
+      latest.type === "booking_created"
+        ? "booking"
+        : latest.type === "task_assigned"
+        ? "assign"
+        : latest.type === "work_link_added" || latest.type === "revision_logged"
+        ? "link"
+        : "default";
+
+    if (soundEnabled) {
+      playStudioNotificationSound(kind);
+    }
+    if (latest.actorId !== currentUser.id) {
+      showBrowserNotification(latest.title, latest.detail || latest.clientName || "");
+      setSyncNotice(`🔔 ${latest.title}`);
+      setTimeout(() => setSyncNotice(null), 4500);
+    }
+  }, [activities, currentUser, currentPerms.canViewAllBookings, soundEnabled]);
+
+  const unreadNotifCount = useMemo(() => {
+    if (!currentUser) return 0;
+    return activities.filter((a) => {
+      const visible =
+        currentPerms.canViewAllBookings ||
+        a.targetStaffId === currentUser.id ||
+        a.actorId === currentUser.id;
+      return visible && a.createdAt > lastSeenNotifIso;
+    }).length;
+  }, [activities, currentUser, currentPerms.canViewAllBookings, lastSeenNotifIso]);
+
   // Filtered Bookings for Workspace (Respects canViewAllBookings permission!)
   const filteredBookings = useMemo(() => {
     return bookings
@@ -1336,6 +1482,7 @@ export default function RseOsPage() {
     if (adminTab === "kanban") return "kanban";
     if (adminTab === "calendar" && currentPerms.canViewAllBookings) return "calendar";
     if (adminTab === "ai_advisor" && currentPerms.canViewAllBookings) return "ai_advisor";
+    if (adminTab === "activity" && currentPerms.canViewAllBookings) return "activity";
     if (adminTab === "invoices" && currentPerms.canViewPricingAndInvoices) return "invoices";
     if (adminTab === "clients" && currentPerms.canViewClientsDirectory) return "clients";
     if (adminTab === "staff" && currentPerms.canManageStaffAndSalary) return "staff";
@@ -1360,6 +1507,10 @@ export default function RseOsPage() {
     ai_advisor: {
       title: "AI સ્ટુડિયો સલાહકાર & વર્કલોડ",
       subtitle: "કયો એડિટર ક્યારે ફ્રી થશે, કોને કામ આપવું અને બિઝનેસ ગ્રોથ",
+    },
+    activity: {
+      title: "એક્ટિવિટી શીટ",
+      subtitle: "ક્લાયન્ટ કામ, લિંક્સ, અસાઇન અને કરેક્શનનો પૂરો સમય-હિસાબ",
     },
     invoices: {
       title: "ઇન્વોઇસ અને બિલિંગ",
@@ -1504,6 +1655,30 @@ export default function RseOsPage() {
                           }`}
                         >
                           LIVE
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setAdminTab("activity")}
+                        className={`w-full px-2.5 py-2 rounded-xl flex items-center justify-between transition-colors cursor-pointer ${
+                          effectiveAdminTab === "activity"
+                            ? "bg-[#6B2E4C] text-white font-bold shadow-xs"
+                            : "text-[#3A3A3C] hover:bg-black/[0.04] font-medium"
+                        }`}
+                      >
+                        <span className="flex items-center space-x-2.5">
+                          <History className="h-4 w-4 shrink-0" />
+                          <span>એક્ટિવિટી શીટ</span>
+                        </span>
+                        <span
+                          className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-md ${
+                            effectiveAdminTab === "activity"
+                              ? "bg-white/20 text-white"
+                              : "bg-black/[0.06] text-[#3A3A3C]"
+                          }`}
+                        >
+                          {activities.length}
                         </span>
                       </button>
                     </>
@@ -1772,6 +1947,123 @@ export default function RseOsPage() {
                       />
                     </div>
                   )}
+
+                  {/* Sound Alert Toggle + Notification Bell */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !soundEnabled;
+                      setSoundEnabled(next);
+                      try {
+                        localStorage.setItem("rse_sound_alerts", String(next));
+                      } catch {}
+                      if (next) playStudioNotificationSound("default");
+                    }}
+                    title={soundEnabled ? "નોટિફિકેશન સાઉન્ડ ચાલુ છે (બંધ કરવા ક્લિક કરો)" : "નોટિફિકેશન સાઉન્ડ બંધ છે (ચાલુ કરવા ક્લિક કરો)"}
+                    className={`p-2 rounded-xl border transition-colors cursor-pointer ${
+                      soundEnabled
+                        ? "border-[#E4E1DA] bg-white text-[#6B2E4C] hover:bg-[#FAF9F6]"
+                        : "border-[#E4E1DA] bg-[#f5f5f7] text-[#8E8E93]"
+                    }`}
+                  >
+                    {soundEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+                  </button>
+
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const opening = !showNotifPopover;
+                        setShowNotifPopover(opening);
+                        if (opening) {
+                          const nowIso = new Date().toISOString();
+                          setLastSeenNotifIso(nowIso);
+                          try {
+                            localStorage.setItem("rse_last_seen_notif", nowIso);
+                          } catch {}
+                        }
+                      }}
+                      title="લાઇવ નોટિફિકેશન જુઓ"
+                      className="relative p-2 rounded-xl border border-[#E4E1DA] bg-white text-[#1C1C1E] hover:bg-[#FAF9F6] transition-colors cursor-pointer"
+                    >
+                      <Bell className="h-4 w-4 text-[#6B2E4C]" />
+                      {unreadNotifCount > 0 && (
+                        <span className="absolute -top-1 -right-1 h-4 min-w-[16px] px-1 rounded-full bg-red-600 text-white text-[9px] font-bold flex items-center justify-center">
+                          {unreadNotifCount > 9 ? "9+" : unreadNotifCount}
+                        </span>
+                      )}
+                    </button>
+
+                    {showNotifPopover && (
+                      <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white border border-black/10 rounded-2xl shadow-2xl z-50 overflow-hidden">
+                        <div className="px-4 py-2.5 bg-[#FAF9F6] border-b border-black/[0.06] flex items-center justify-between">
+                          <span className="text-xs font-bold text-[#1C1C1E]">
+                            🔔 લાઇવ સ્ટુડિયો નોટિફિકેશન
+                          </span>
+                          <div className="flex items-center space-x-2">
+                            {currentPerms.canViewAllBookings && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setShowNotifPopover(false);
+                                  setAdminTab("activity");
+                                }}
+                                className="text-[11px] font-bold text-[#6B2E4C] hover:underline cursor-pointer"
+                              >
+                                એક્ટિવિટી શીટ ↗
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setShowNotifPopover(false)}
+                              className="text-xs text-[#8E8E93] hover:text-[#1C1C1E]"
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        </div>
+                        <div className="max-h-72 overflow-y-auto divide-y divide-black/[0.05]">
+                          {activities.filter(
+                            (a) =>
+                              currentPerms.canViewAllBookings ||
+                              a.targetStaffId === currentUser.id ||
+                              a.actorId === currentUser.id
+                          ).length === 0 ? (
+                            <div className="p-6 text-center text-xs text-[#8E8E93]">
+                              હજી સુધી કોઈ નોટિફિકેશન નથી.
+                            </div>
+                          ) : (
+                            activities
+                              .filter(
+                                (a) =>
+                                  currentPerms.canViewAllBookings ||
+                                  a.targetStaffId === currentUser.id ||
+                                  a.actorId === currentUser.id
+                              )
+                              .slice(0, 12)
+                              .map((act) => (
+                                <div key={act.id} className="px-4 py-2.5 hover:bg-[#FAF9F6] text-xs space-y-0.5">
+                                  <div className="font-bold text-[#1C1C1E]">{act.title}</div>
+                                  {act.detail && (
+                                    <div className="text-[11px] text-[#6E6E73] truncate">{act.detail}</div>
+                                  )}
+                                  <div className="text-[10px] text-[#8E8E93] flex justify-between">
+                                    <span>{act.actorName}</span>
+                                    <span className="font-mono">
+                                      {new Date(act.createdAt).toLocaleTimeString("en-IN", {
+                                        hour: "2-digit",
+                                        minute: "2-digit",
+                                        hour12: true,
+                                      })}
+                                    </span>
+                                  </div>
+                                </div>
+                              ))
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
 
                   {/* Mobile Sync & Logout */}
                   <button
@@ -2264,29 +2556,60 @@ export default function RseOsPage() {
                                       </button>
                                     )}
 
-                                    {/* 1-Click WhatsApp Quick Action (Permission gated) */}
-                                    {currentPerms.canViewClientContacts && item.phone && (
-                                      <a
-                                        href={getWhatsAppUrl(
-                                          item.phone,
-                                          item.frameIoLink
-                                            ? getWhatsAppWorkLinkMessage(item)
-                                            : getWhatsAppStageMessage(
-                                                item,
-                                                undefined,
-                                                currentPerms.canViewPricingAndInvoices
-                                              )
-                                        )}
-                                        target="_blank"
-                                        rel="noreferrer"
-                                        onClick={(e) => e.stopPropagation()}
-                                        className="px-2 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-600 text-emerald-800 hover:text-white transition text-2xs font-bold flex items-center space-x-0.5 border border-emerald-200"
-                                        title={`વોટ્સએપ દ્વારા કામની લિંક / અપડેટ મોકલો (${stage.label})`}
-                                      >
-                                        <Phone className="h-2.5 w-2.5" />
-                                        <span>WA</span>
-                                      </a>
-                                    )}
+                                    {/* 1-Click WhatsApp Quick Action (Group-First + Direct Phone Fallback) */}
+                                    {currentPerms.canViewClientContacts && item.phone && (() => {
+                                      const groupUrl = getClientWhatsAppGroupUrl(item);
+                                      const msgText = item.frameIoLink
+                                        ? getWhatsAppWorkLinkMessage(item)
+                                        : getWhatsAppStageMessage(
+                                            item,
+                                            undefined,
+                                            currentPerms.canViewPricingAndInvoices
+                                          );
+                                      return (
+                                        <>
+                                          {groupUrl ? (
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                sendToWhatsAppGroup(groupUrl, msgText);
+                                              }}
+                                              className="px-2 py-0.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white transition text-2xs font-bold flex items-center space-x-0.5 shadow-2xs"
+                                              title="મેસેજ કોપી કરી સીધા ક્લાયન્ટ WhatsApp ગ્રુપમાં મોકલો"
+                                            >
+                                              <Send className="h-2.5 w-2.5" />
+                                              <span>WA ગ્રુપ</span>
+                                            </button>
+                                          ) : (
+                                            <a
+                                              href={getWhatsAppUrl(item.phone, msgText)}
+                                              target="_blank"
+                                              rel="noreferrer"
+                                              onClick={(e) => e.stopPropagation()}
+                                              className="px-2 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-600 text-emerald-800 hover:text-white transition text-2xs font-bold flex items-center space-x-0.5 border border-emerald-200"
+                                              title={`વોટ્સએપ દ્વારા કામની લિંક / અપડેટ મોકલો (${stage.label})`}
+                                            >
+                                              <Phone className="h-2.5 w-2.5" />
+                                              <span>WA</span>
+                                            </a>
+                                          )}
+                                          {item.region === "foreign" && item.email && (
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                sendClientWorkLinkEmail(item);
+                                              }}
+                                              className="p-1 rounded-md bg-indigo-50 hover:bg-indigo-600 text-indigo-800 hover:text-white border border-indigo-200 transition"
+                                              title={`ફોરેન ક્લાયન્ટને ઈમેઇલ મોકલો (${item.email})`}
+                                            >
+                                              <Mail className="h-2.5 w-2.5" />
+                                            </button>
+                                          )}
+                                        </>
+                                      );
+                                    })()}
 
                                     {/* Stage Advance Arrow */}
                                     {stage.id !== "delivered_done" ? (
@@ -2656,6 +2979,15 @@ export default function RseOsPage() {
                 );
                 setTimeout(() => setSyncNotice(null), 3500);
               }}
+              onOpenBooking={(b) => setSelectedBookingForDetails(b)}
+            />
+          )}
+
+          {/* ── TAB: ACTIVITY SHEET (કામ, લિંક્સ અને ક્લાયન્ટ કરેક્શન શીટ) ── */}
+          {effectiveAdminTab === "activity" && currentPerms.canViewAllBookings && (
+            <ActivitySheetView
+              activities={activities}
+              bookings={bookings}
               onOpenBooking={(b) => setSelectedBookingForDetails(b)}
             />
           )}
@@ -3528,13 +3860,89 @@ export default function RseOsPage() {
                 </div>
               </div>
 
-              {/* Service Pricing & MyBillBook Items Master */}
-              <ServicesMasterCard
-                services={services}
-                onAddService={addServiceItem}
-                onUpdateService={updateServiceItem}
-                onDeleteService={deleteServiceItem}
-              />
+              {/* Service Pricing & MyBillBook Items Master + Daily Digest Controls */}
+              <div className="space-y-4">
+                <ServicesMasterCard
+                  services={services}
+                  onAddService={addServiceItem}
+                  onUpdateService={updateServiceItem}
+                  onDeleteService={deleteServiceItem}
+                />
+
+                {/* Daily Morning (9:30 AM) & Evening (8:30 PM) Work Email Digest */}
+                <div className="bg-white border border-black/[0.06] rounded-[18px] p-5 shadow-sm space-y-3">
+                  <div>
+                    <h4 className="text-[14px] font-bold text-[#1d1d1f] flex items-center space-x-2">
+                      <Mail className="h-4 w-4 text-[#6B2E4C]" />
+                      <span>રોજિંદો કામનો મેલ (Daily 9:30 AM &amp; 8:30 PM Digest)</span>
+                    </h4>
+                    <p className="text-[11px] text-[#86868b] mt-0.5">
+                      રોજ સવારે 9:30 વાગ્યે આજનું કામ અને સાંજે 8:30 વાગ્યે પૂર્ણ થયેલા કામનો રિપોર્ટ તમને અને ટીમને Zoho Email થી આપોઆપ જાય છે.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={isSendingDigest}
+                      onClick={async () => {
+                        setIsSendingDigest(true);
+                        setDigestStatusMsg(null);
+                        try {
+                          const r = await fetch("/api/digest/daily", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ mode: "morning", force: true }),
+                          });
+                          const d = await r.json();
+                          setDigestStatusMsg(
+                            d?.success
+                              ? `✓ સવારનો પ્લાન મેલ ${d.sentCount} લોકોને મોકલાયો!`
+                              : `⚠️ ${d?.error || "મેલ મોકલી શકાયો નહીં"}`
+                          );
+                        } catch {
+                          setDigestStatusMsg("⚠️ નેટવર્ક એરર.");
+                        } finally {
+                          setIsSendingDigest(false);
+                        }
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-[#6B2E4C] hover:bg-[#58243E] text-white text-xs font-bold disabled:opacity-60 cursor-pointer"
+                    >
+                      ☀️ હમણાં સવારનો મેલ મોકલો (9:30 AM)
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSendingDigest}
+                      onClick={async () => {
+                        setIsSendingDigest(true);
+                        setDigestStatusMsg(null);
+                        try {
+                          const r = await fetch("/api/digest/daily", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ mode: "evening", force: true }),
+                          });
+                          const d = await r.json();
+                          setDigestStatusMsg(
+                            d?.success
+                              ? `✓ સાંજનો રિપોર્ટ મેલ ${d.sentCount} લોકોને મોકલાયો!`
+                              : `⚠️ ${d?.error || "મેલ મોકલી શકાયો નહીં"}`
+                          );
+                        } catch {
+                          setDigestStatusMsg("⚠️ નેટવર્ક એરર.");
+                        } finally {
+                          setIsSendingDigest(false);
+                        }
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-[#1F2937] hover:bg-[#111827] text-white text-xs font-bold disabled:opacity-60 cursor-pointer"
+                    >
+                      🌙 હમણાં સાંજનો રિપોર્ટ મોકલો (8:30 PM)
+                    </button>
+                  </div>
+                  {digestStatusMsg && (
+                    <p className="text-xs font-semibold text-emerald-700">{digestStatusMsg}</p>
+                  )}
+                </div>
+              </div>
             </div>
           )}
 
@@ -4160,9 +4568,106 @@ export default function RseOsPage() {
               {/* Row 3: Deliverable / Work Type & Assign Editor */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block text-2xs font-bold text-[#8E8E93] uppercase mb-1">
-                    કામનો પ્રકાર / પેકેજ ({formRegion === "foreign" ? "Foreign Services" : "Indian Services"}) *
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-2xs font-bold text-[#8E8E93] uppercase">
+                      કામનો પ્રકાર / પેકેજ ({formRegion === "foreign" ? "Foreign Services" : "Indian Services"}) *
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setShowQuickServiceInModal((v) => !v)}
+                      className="text-[10px] font-bold text-[#6B2E4C] hover:underline cursor-pointer"
+                    >
+                      {showQuickServiceInModal ? "✕ બંધ કરો" : "+ નવી સર્વિસ ઉમેરો"}
+                    </button>
+                  </div>
+
+                  {showQuickServiceInModal && (
+                    <div className="mb-2 p-2.5 rounded-xl bg-[#fcf9fb] border border-[#6B2E4C]/25 space-y-2 text-xs">
+                      <input
+                        type="text"
+                        placeholder="નવી સર્વિસનું નામ..."
+                        value={quickSrvName}
+                        onChange={(e) => setQuickSrvName(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-[#D1D1D6] bg-white text-xs font-semibold"
+                      />
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <select
+                          value={quickSrvUnit}
+                          onChange={(e) => setQuickSrvUnit(e.target.value as "UNT" | "MIN" | "HRS" | "REEL")}
+                          className="px-2 py-1 rounded-lg border border-[#D1D1D6] bg-white text-[11px]"
+                        >
+                          <option value="UNT">UNT</option>
+                          <option value="MIN">MIN</option>
+                          <option value="HRS">HRS</option>
+                          <option value="REEL">REEL</option>
+                        </select>
+                        <input
+                          type="number"
+                          min={0}
+                          placeholder="રેટ ₹"
+                          value={quickSrvRate}
+                          onChange={(e) => setQuickSrvRate(e.target.value)}
+                          className="px-2 py-1 rounded-lg border border-[#D1D1D6] bg-white text-[11px] font-mono"
+                        />
+                        <input
+                          type="number"
+                          min={0}
+                          placeholder="દિવસ"
+                          value={quickSrvDays}
+                          onChange={(e) => setQuickSrvDays(e.target.value)}
+                          className="px-2 py-1 rounded-lg border border-[#D1D1D6] bg-white text-[11px]"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!quickSrvName.trim()) return;
+                          const rate = Math.max(0, Number(quickSrvRate) || 0);
+                          const days = Math.max(0, Number(quickSrvDays) || 4);
+                          const newSrv: ServiceDefinition = {
+                            id: `srv_${Date.now()}`,
+                            name: quickSrvName.trim(),
+                            region: formRegion,
+                            editorDays: Math.max(1, Math.min(days || 1, 5)),
+                            clientDays: days,
+                            description: `${quickSrvName.trim()} (${quickSrvUnit})`,
+                            category: quickSrvUnit === "REEL" ? "reel" : "other",
+                            basePriceINR: rate,
+                            pricingType:
+                              quickSrvUnit === "MIN"
+                                ? "per_minute"
+                                : quickSrvUnit === "HRS"
+                                ? "per_hour"
+                                : "fixed",
+                            ratePerMinute: quickSrvUnit === "MIN" ? rate : undefined,
+                            ratePerHour: quickSrvUnit === "HRS" ? rate : undefined,
+                            unitName: quickSrvUnit,
+                            sacCode: "998386",
+                            gstPercent: 0,
+                          };
+                          addServiceItem(newSrv);
+                          setFormPackage(newSrv.name);
+                          const effectiveRate =
+                            formRegion === "indian" ? rate : Math.round(rate / 85);
+                          const defUnits = quickSrvUnit === "MIN" ? 4 : 1;
+                          setFormUnits(defUnits);
+                          setFormUnitRate(effectiveRate);
+                          setFormPrice(Math.round(defUnits * effectiveRate));
+                          setFormAdvanceAmount(Math.round((defUnits * effectiveRate) / 2));
+                          setFormClientDays(days);
+                          setFormDeliveryDate(
+                            calculateDefaultDeliveryDate(formSlotDate, days, formDeliveryMethod, newSrv.id)
+                          );
+                          setQuickSrvName("");
+                          setShowQuickServiceInModal(false);
+                        }}
+                        className="w-full py-1.5 rounded-lg bg-[#6B2E4C] text-white text-[11px] font-bold cursor-pointer"
+                      >
+                        ✓ સર્વિસ ઉમેરો અને સિલેક્ટ કરો
+                      </button>
+                    </div>
+                  )}
+
                   <select
                     value={formPackage}
                     onChange={(e) => applyPackageSelection(e.target.value, formRegion, formSlotDate)}
@@ -4292,8 +4797,9 @@ export default function RseOsPage() {
                       ડિલિવરી તારીખ *
                     </label>
                     <span className="text-[10px] text-[#6B2E4C] font-bold whitespace-nowrap bg-[#6B2E4C]/10 px-1.5 py-0.2 rounded">
-                      +{formClientDays}
-                      {formDeliveryMethod === "online" ? "+1" : ""}d ઑટો
+                      {formClientDays === 0
+                        ? "Same Day ઑટો"
+                        : `+${formClientDays}${formDeliveryMethod === "online" ? "+1" : ""}d ઑટો`}
                     </span>
                   </div>
                   <input
@@ -4329,6 +4835,28 @@ export default function RseOsPage() {
                   />
                 </div>
               </div>
+
+              {(() => {
+                const slotCheck = formSlotDate ? getSlotAvailability(formSlotDate) : null;
+                const isSdeSelected = formPackage.toLowerCase().includes("same day edit");
+                if (slotCheck && !slotCheck.isAvailable) {
+                  return (
+                    <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-2xs font-bold flex items-center space-x-2">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-700" />
+                      <span>ચેતવણી ({formSlotDate}): {slotCheck.reason}</span>
+                    </div>
+                  );
+                }
+                if (isSdeSelected) {
+                  return (
+                    <div className="p-2.5 rounded-xl bg-purple-50 border border-purple-200 text-purple-900 text-2xs font-bold flex items-center space-x-2">
+                      <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#6B2E4C]" />
+                      <span>Same Day Edit નિયમ: {formSlotDate} તારીખે અન્ય કોઈ સ્લોટ બુક થશે નહીં (Full Day Exclusive).</span>
+                    </div>
+                  );
+                }
+                return null;
+              })()}
 
               {/* Row 5: Advance Paid Checkbox & Delivery Method */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center bg-[#F9F9FB] p-2.5 rounded-2xl border border-[#E5E5EA]">
@@ -5783,24 +6311,67 @@ export default function RseOsPage() {
                     )}
                   </div>
                   {currentPerms.canEditBooking && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const nextRound = (selectedBookingForDetails.revisionRound || 0) + 1;
-                        const updated = {
-                          ...selectedBookingForDetails,
-                          revisionRound: nextRound,
-                          status: "in_revision" as BookingStatus,
-                        };
-                        updateBooking(updated);
-                        setSelectedBookingForDetails(updated);
-                      }}
-                      className="px-2.5 py-1 rounded-lg bg-[#6B2E4C]/10 hover:bg-[#6B2E4C] text-[#6B2E4C] hover:text-white font-bold text-2xs transition active:scale-95"
-                    >
-                      + નવો રિવિઝન રાઉન્ડ
-                    </button>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={quickCorrectionNote}
+                        onChange={(e) => setQuickCorrectionNote(e.target.value)}
+                        placeholder="ક્લાયન્ટ કરેક્શન / સુધારાની નોંધ..."
+                        className="px-2 py-1 rounded-lg border border-[#D1D1D6] bg-white text-2xs w-44"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextRound = (selectedBookingForDetails.revisionRound || 0) + 1;
+                          const noteText =
+                            quickCorrectionNote.trim() || `Client Revision Round #${nextRound}`;
+                          const prevLogs = selectedBookingForDetails.correctionsLog || [];
+                          const updated: Booking = {
+                            ...selectedBookingForDetails,
+                            revisionRound: nextRound,
+                            revisionNotes: noteText,
+                            correctionsLog: [
+                              ...prevLogs,
+                              {
+                                id: `cor_${Date.now()}`,
+                                date: new Date().toISOString(),
+                                round: nextRound,
+                                note: noteText,
+                                loggedBy: currentUser.name,
+                              },
+                            ],
+                            status: "in_revision" as BookingStatus,
+                          };
+                          updateBooking(updated);
+                          setSelectedBookingForDetails(updated);
+                          setQuickCorrectionNote("");
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-[#6B2E4C]/10 hover:bg-[#6B2E4C] text-[#6B2E4C] hover:text-white font-bold text-2xs transition active:scale-95"
+                      >
+                        + કરેક્શન નોંધો
+                      </button>
+                    </div>
                   )}
                 </div>
+
+                {selectedBookingForDetails.correctionsLog &&
+                  selectedBookingForDetails.correctionsLog.length > 0 && (
+                    <div className="bg-amber-50/70 p-2.5 rounded-xl border border-amber-200 space-y-1 text-2xs">
+                      <div className="font-bold text-amber-900">
+                        📝 ક્લાયન્ટ કરેક્શન ઇતિહાસ:
+                      </div>
+                      {selectedBookingForDetails.correctionsLog.map((c) => (
+                        <div key={c.id} className="flex justify-between text-[#3A3A3C] gap-2">
+                          <span>
+                            <strong>R{c.round}:</strong> {c.note}
+                          </span>
+                          <span className="font-mono text-[#8E8E93] shrink-0">
+                            {new Date(c.date).toLocaleDateString("en-IN")}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
 
                 {/* ── Feature 5: Courier SSD Physical Tracking in View Mode ── */}
                 {selectedBookingForDetails.deliveryMethod === "courier" && (
@@ -5994,32 +6565,48 @@ export default function RseOsPage() {
                     </span>
                   </button>
 
-                  {currentPerms.canViewClientContacts && selectedBookingForDetails.phone && (
-                    <div className="flex flex-wrap gap-2">
-                      <a
-                        href={getWhatsAppUrl(
-                          selectedBookingForDetails.phone,
-                          getWhatsAppWorkLinkMessage(selectedBookingForDetails)
+                  {currentPerms.canViewClientContacts && selectedBookingForDetails.phone && (() => {
+                    const groupUrl = getClientWhatsAppGroupUrl(selectedBookingForDetails);
+                    const workMsg = getWhatsAppWorkLinkMessage(selectedBookingForDetails);
+                    return (
+                      <div className="flex flex-wrap gap-2">
+                        {groupUrl && (
+                          <button
+                            type="button"
+                            onClick={() => sendToWhatsAppGroup(groupUrl, workMsg)}
+                            className="flex-1 py-2 px-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs transition flex items-center justify-center space-x-1.5 shadow-sm cursor-pointer"
+                          >
+                            <Send className="h-3.5 w-3.5" />
+                            <span>WhatsApp ગ્રુપમાં મોકલો (કોપી + Open)</span>
+                          </button>
                         )}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="flex-1 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition flex items-center justify-center space-x-1.5 shadow-sm"
-                      >
-                        <Send className="h-3.5 w-3.5" />
-                        <span>WhatsApp પર કામની લિંક મોકલો</span>
-                      </a>
-                      {selectedBookingForDetails.whatsappGroupUrl && (
                         <a
-                          href={selectedBookingForDetails.whatsappGroupUrl}
+                          href={getWhatsAppUrl(selectedBookingForDetails.phone, workMsg)}
                           target="_blank"
                           rel="noreferrer"
-                          className="py-2 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold text-xs transition flex items-center justify-center"
+                          className="flex-1 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition flex items-center justify-center space-x-1.5 shadow-sm"
                         >
-                          WhatsApp ગ્રુપ ↗
+                          <Send className="h-3.5 w-3.5" />
+                          <span>WhatsApp પર કામની લિંક મોકલો</span>
                         </a>
-                      )}
-                    </div>
-                  )}
+                        {selectedBookingForDetails.email && (
+                          <button
+                            type="button"
+                            disabled={sendingEmailId === selectedBookingForDetails.id}
+                            onClick={() => sendClientWorkLinkEmail(selectedBookingForDetails)}
+                            className="py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs transition flex items-center justify-center space-x-1.5 shadow-sm cursor-pointer disabled:opacity-60"
+                          >
+                            <Mail className="h-3.5 w-3.5" />
+                            <span>
+                              {sendingEmailId === selectedBookingForDetails.id
+                                ? "મોકલાઈ રહ્યો છે..."
+                                : "Email મોકલો"}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Notes */}
@@ -6106,30 +6693,79 @@ export default function RseOsPage() {
                 >
                   પ્રિવ્યૂ લિંક સેવ કરો
                 </button>
-                {currentPerms.canViewClientContacts && frameIoInputModalBooking.phone && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const trimmed = tempFrameIoLink.trim();
-                      if (trimmed) {
-                        updateFrameIo(frameIoInputModalBooking.id, trimmed);
-                      }
-                      const url = getWhatsAppUrl(
-                        frameIoInputModalBooking.phone,
-                        getWhatsAppWorkLinkMessage(
-                          frameIoInputModalBooking,
-                          trimmed || frameIoInputModalBooking.frameIoLink
-                        )
-                      );
-                      window.open(url, "_blank", "noopener,noreferrer");
-                      setFrameIoInputModalBooking(null);
-                    }}
-                    className="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center space-x-1.5"
-                  >
-                    <Send className="h-3.5 w-3.5" />
-                    <span>સેવ &amp; WhatsApp મોકલો</span>
-                  </button>
-                )}
+                {currentPerms.canViewClientContacts && frameIoInputModalBooking.phone && (() => {
+                  const groupUrl = getClientWhatsAppGroupUrl(frameIoInputModalBooking);
+                  return (
+                    <>
+                      {groupUrl ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const trimmed = tempFrameIoLink.trim();
+                            if (trimmed) {
+                              updateFrameIo(frameIoInputModalBooking.id, trimmed);
+                            }
+                            sendToWhatsAppGroup(
+                              groupUrl,
+                              getWhatsAppWorkLinkMessage(
+                                frameIoInputModalBooking,
+                                trimmed || frameIoInputModalBooking.frameIoLink
+                              )
+                            );
+                            setFrameIoInputModalBooking(null);
+                          }}
+                          className="px-4 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs flex items-center space-x-1.5 cursor-pointer"
+                        >
+                          <Send className="h-3.5 w-3.5" />
+                          <span>સેવ &amp; ગ્રુપમાં મોકલો</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const trimmed = tempFrameIoLink.trim();
+                            if (trimmed) {
+                              updateFrameIo(frameIoInputModalBooking.id, trimmed);
+                            }
+                            const url = getWhatsAppUrl(
+                              frameIoInputModalBooking.phone,
+                              getWhatsAppWorkLinkMessage(
+                                frameIoInputModalBooking,
+                                trimmed || frameIoInputModalBooking.frameIoLink
+                              )
+                            );
+                            window.open(url, "_blank", "noopener,noreferrer");
+                            setFrameIoInputModalBooking(null);
+                          }}
+                          className="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center space-x-1.5 cursor-pointer"
+                        >
+                          <Send className="h-3.5 w-3.5" />
+                          <span>સેવ &amp; WhatsApp મોકલો</span>
+                        </button>
+                      )}
+                      {frameIoInputModalBooking.email && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const trimmed = tempFrameIoLink.trim();
+                            if (trimmed) {
+                              updateFrameIo(frameIoInputModalBooking.id, trimmed);
+                            }
+                            sendClientWorkLinkEmail(
+                              frameIoInputModalBooking,
+                              trimmed || frameIoInputModalBooking.frameIoLink
+                            );
+                            setFrameIoInputModalBooking(null);
+                          }}
+                          className="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center space-x-1 cursor-pointer"
+                        >
+                          <Mail className="h-3.5 w-3.5" />
+                          <span>Email મોકલો</span>
+                        </button>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
             </div>
           </div>

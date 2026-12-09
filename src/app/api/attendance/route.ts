@@ -7,6 +7,7 @@ import {
   fetchAttendanceFromMongo,
   saveAttendanceRecordToMongo,
 } from "@/lib/mongodb";
+import { isAuthorizedStudioRequest, unauthorizedStudioResponse } from "@/lib/studioAuth";
 
 const DATA_FILE = path.join(process.cwd(), "src/data/attendance-live.json");
 const TMP_FILE = "/tmp/rse_attendance_live.json";
@@ -51,7 +52,8 @@ export async function OPTIONS() {
   return new NextResponse(null, { status: 200, headers: CORS_HEADERS });
 }
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  if (!isAuthorizedStudioRequest(req)) return unauthorizedStudioResponse(CORS_HEADERS);
   if (isMongoConfigured()) {
     try {
       const mongoAttendance = await fetchAttendanceFromMongo();
@@ -73,6 +75,7 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
+  if (!isAuthorizedStudioRequest(req)) return unauthorizedStudioResponse(CORS_HEADERS);
   try {
     const record: AttendanceRecord = await req.json();
     if (!record || !record.id || !record.staffId) {

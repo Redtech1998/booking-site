@@ -2,7 +2,14 @@ import { NextResponse } from "next/server";
 import fs from "fs";
 import path from "path";
 import { Booking } from "@/types";
-import { DEFAULT_HOLIDAYS, STUDIO_CONFIG, StudioHoliday } from "@/data/servicesData";
+import {
+  ALL_SERVICES,
+  DEFAULT_HOLIDAYS,
+  STUDIO_CONFIG,
+  StudioHoliday,
+  ServiceDefinition,
+  isSameDayEditBooking,
+} from "@/data/servicesData";
 import { fetchBookingsFromMongo, fetchStudioSettingsFromMongo, isMongoConfigured } from "@/lib/mongodb";
 
 const DATA_FILE = path.join(process.cwd(), "src/data/bookings-live.json");
@@ -31,6 +38,8 @@ export async function GET() {
   try {
     let bookings: Booking[] = [];
     let holidays: StudioHoliday[] = DEFAULT_HOLIDAYS;
+    let servicesCatalog: ServiceDefinition[] = ALL_SERVICES;
+    let servicePrices: Record<string, number> | undefined;
 
     if (isMongoConfigured()) {
       const [mongoBookings, mongoSettings] = await Promise.all([
@@ -45,12 +54,31 @@ export async function GET() {
       if (mongoSettings?.holidays && Array.isArray(mongoSettings.holidays) && mongoSettings.holidays.length > 0) {
         holidays = mongoSettings.holidays;
       }
+      if (Array.isArray(mongoSettings?.servicesCatalog) && mongoSettings.servicesCatalog.length > 0) {
+        const dbIds = new Set(mongoSettings.servicesCatalog.map((s) => s.id));
+        servicesCatalog = [
+          ...mongoSettings.servicesCatalog,
+          ...ALL_SERVICES.filter((def) => !dbIds.has(def.id)),
+        ];
+      }
+      if (mongoSettings?.servicePrices) {
+        servicePrices = mongoSettings.servicePrices;
+      }
     } else {
       bookings = loadLocalBookings();
     }
 
+    if (servicePrices) {
+      servicesCatalog = servicesCatalog.map((srv) =>
+        typeof servicePrices?.[srv.id] === "number"
+          ? { ...srv, basePriceINR: servicePrices[srv.id] }
+          : srv
+      );
+    }
+
     // Build PII-free daily occupied slot count map
     const occupiedByDate: Record<string, number> = {};
+    const exclusiveSdeDates: Record<string, boolean> = {};
     let activeEditsCount = 0;
 
     for (const b of bookings) {
@@ -64,6 +92,12 @@ export async function GET() {
         b.status === "preview_sent" ||
         b.status === "in_client_review"
       ) {
+        continue;
+      }
+
+      if (isSameDayEditBooking(b)) {
+        occupiedByDate[b.slotDate] = STUDIO_CONFIG.DAILY_MAX_SLOTS;
+        exclusiveSdeDates[b.slotDate] = true;
         continue;
       }
 
@@ -83,8 +117,10 @@ export async function GET() {
       {
         success: true,
         occupiedByDate,
+        exclusiveSdeDates,
         activeEditsCount,
         holidays,
+        servicesCatalog,
         maxSlots: STUDIO_CONFIG.DAILY_MAX_SLOTS,
         minLeadDays: STUDIO_CONFIG.MIN_LEAD_DAYS,
       },

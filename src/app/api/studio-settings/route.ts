@@ -7,6 +7,7 @@ import {
   saveStudioSettingsToMongo,
   PersistedStudioSettings,
 } from "@/lib/mongodb";
+import { isAuthorizedStudioRequest, unauthorizedStudioResponse } from "@/lib/studioAuth";
 
 const DATA_FILE = path.join(process.cwd(), "src/data/studio-settings-live.json");
 const TMP_FILE = "/tmp/rse_studio_settings_live.json";
@@ -63,6 +64,7 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
+  if (!isAuthorizedStudioRequest(req)) return unauthorizedStudioResponse(CORS_HEADERS);
   try {
     const incoming = await req.json();
     const existing =
@@ -78,6 +80,14 @@ export async function POST(req: NextRequest) {
           ? incoming.servicesCatalog
           : existing.servicesCatalog,
       holidays: incoming.holidays !== undefined ? incoming.holidays : existing.holidays,
+      lastMorningDigestDate:
+        incoming.lastMorningDigestDate !== undefined
+          ? incoming.lastMorningDigestDate
+          : existing.lastMorningDigestDate,
+      lastEveningDigestDate:
+        incoming.lastEveningDigestDate !== undefined
+          ? incoming.lastEveningDigestDate
+          : existing.lastEveningDigestDate,
       updatedAt: new Date().toISOString(),
     };
 

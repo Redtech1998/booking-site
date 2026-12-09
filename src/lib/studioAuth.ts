@@ -27,6 +27,19 @@ export function isAuthorizedStudioRequest(req: NextRequest | Request): boolean {
   return cookieHeader.includes("rse_os_token=rse_studio_keyur");
 }
 
+export function unauthorizedStudioResponse(headers?: Record<string, string>) {
+  return new Response(
+    JSON.stringify({ success: false, error: "Unauthorized studio request." }),
+    {
+      status: 403,
+      headers: {
+        "Content-Type": "application/json",
+        ...(headers || {}),
+      },
+    }
+  );
+}
+
 export function escapeHtml(str: unknown): string {
   return String(str ?? "")
     .replace(/&/g, "&amp;")

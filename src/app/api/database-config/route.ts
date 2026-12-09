@@ -3,6 +3,7 @@ import { MongoClient } from "mongodb";
 import fs from "fs";
 import path from "path";
 import { isMongoConfigured, getMongoDb, syncLocalBookingsToMongo } from "@/lib/mongodb";
+import { isAuthorizedStudioRequest, unauthorizedStudioResponse } from "@/lib/studioAuth";
 import { SEED_BOOKINGS } from "@/data/seed";
 import { Booking } from "@/types";
 
@@ -21,7 +22,8 @@ function getLocalBookings(): Booking[] {
 }
 
 // GET /api/database-config -> Check live DB status
-export async function GET() {
+export async function GET(req: NextRequest) {
+  if (!isAuthorizedStudioRequest(req)) return unauthorizedStudioResponse();
   const isConfigured = isMongoConfigured();
   if (!isConfigured) {
     return NextResponse.json({
@@ -56,6 +58,7 @@ export async function GET() {
 
 // POST /api/database-config -> Connect new MongoDB URI
 export async function POST(req: NextRequest) {
+  if (!isAuthorizedStudioRequest(req)) return unauthorizedStudioResponse();
   try {
     const body = await req.json();
     const { uri } = body;

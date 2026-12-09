@@ -10,6 +10,7 @@ import {
   deleteStaffMemberFromMongo,
   syncAllStaffToMongo,
 } from "@/lib/mongodb";
+import { isAuthorizedStudioRequest, unauthorizedStudioResponse } from "@/lib/studioAuth";
 
 const DATA_FILE = path.join(process.cwd(), "src/data/staff-live.json");
 const TMP_FILE = "/tmp/rse_staff_live.json";
@@ -62,7 +63,8 @@ function sanitizeStaff(staffList: StaffMember[]): StaffMember[] {
 }
 
 // GET /api/staff -> returns all staff members with salaries from MongoDB Atlas (passwords stripped)
-export async function GET() {
+export async function GET(req: NextRequest) {
+  if (!isAuthorizedStudioRequest(req)) return unauthorizedStudioResponse(CORS_HEADERS);
   if (isMongoConfigured()) {
     try {
       let mongoStaff = await fetchStaffFromMongo();
@@ -90,6 +92,7 @@ export async function GET() {
 
 // POST /api/staff -> update staff member, salary, or add new staff
 export async function POST(req: NextRequest) {
+  if (!isAuthorizedStudioRequest(req)) return unauthorizedStudioResponse(CORS_HEADERS);
   try {
     const body = await req.json();
     
@@ -157,6 +160,7 @@ export async function POST(req: NextRequest) {
 
 // DELETE /api/staff?id=xxx -> delete staff member from MongoDB Atlas and local cache
 export async function DELETE(req: NextRequest) {
+  if (!isAuthorizedStudioRequest(req)) return unauthorizedStudioResponse(CORS_HEADERS);
   try {
     const id = req.nextUrl.searchParams.get("id");
     if (!id || id === "s1") {

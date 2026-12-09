@@ -8,6 +8,7 @@ import {
   saveInvoiceToMongo,
   deleteInvoiceFromMongo,
 } from "@/lib/mongodb";
+import { isAuthorizedStudioRequest, unauthorizedStudioResponse } from "@/lib/studioAuth";
 
 const DATA_FILE = path.join(process.cwd(), "src/data/invoices-live.json");
 const TMP_FILE = "/tmp/rse_invoices_live.json";
@@ -56,7 +57,8 @@ export async function OPTIONS() {
 }
 
 // GET /api/invoices -> returns all synchronized invoices from MongoDB Atlas
-export async function GET() {
+export async function GET(req: NextRequest) {
+  if (!isAuthorizedStudioRequest(req)) return unauthorizedStudioResponse(CORS_HEADERS);
   if (isMongoConfigured()) {
     try {
       const mongoInvoices = await fetchInvoicesFromMongo();
@@ -79,6 +81,7 @@ export async function GET() {
 
 // POST /api/invoices -> create or update an invoice
 export async function POST(req: NextRequest) {
+  if (!isAuthorizedStudioRequest(req)) return unauthorizedStudioResponse(CORS_HEADERS);
   try {
     const invoice: Invoice = await req.json();
     if (!invoice || !invoice.id || !invoice.invoiceNumber) {
@@ -123,6 +126,7 @@ export async function POST(req: NextRequest) {
 
 // DELETE /api/invoices?id=xxx
 export async function DELETE(req: NextRequest) {
+  if (!isAuthorizedStudioRequest(req)) return unauthorizedStudioResponse(CORS_HEADERS);
   try {
     const { searchParams } = new URL(req.url);
     const id = searchParams.get("id");

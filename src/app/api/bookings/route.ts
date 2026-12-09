@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { SEED_BOOKINGS } from "@/data/seed";
 import { Booking } from "@/types";
 import { generateBookingCode } from "@/lib/bookingCode";
-import { STUDIO_CONFIG } from "@/data/servicesData";
+import { STUDIO_CONFIG, isSameDayEditBooking } from "@/data/servicesData";
 import { isAuthorizedStudioRequest } from "@/lib/studioAuth";
 import fs from "fs";
 import path from "path";
@@ -14,6 +14,7 @@ import {
   syncLocalBookingsToMongo,
   fetchClientsFromMongo,
   saveClientToMongo,
+  saveActivityToMongo,
 } from "@/lib/mongodb";
 import { reconcileClientsFromBookings } from "@/lib/clientSync";
 
@@ -257,6 +258,8 @@ export async function POST(req: NextRequest) {
         }
 
         let occupiedOnDate = 0;
+        let hasSdeConflict = false;
+        const incomingIsSde = isSameDayEditBooking(body);
         for (const b of current) {
           if (
             !b.slotDate ||
@@ -265,6 +268,11 @@ export async function POST(req: NextRequest) {
             b.status === "in_client_review"
           ) {
             continue;
+          }
+          if (isSameDayEditBooking(b) && b.slotDate === body.slotDate) {
+            hasSdeConflict = true;
+            occupiedOnDate = STUDIO_CONFIG.DAILY_MAX_SLOTS;
+            break;
           }
           const bStart = new Date(`${b.slotDate}T00:00:00`);
           const dur = Math.max(1, Math.ceil((b.editorDays || 1) + (b.delayDays || 0)));
@@ -275,11 +283,13 @@ export async function POST(req: NextRequest) {
           }
         }
 
-        if (occupiedOnDate >= STUDIO_CONFIG.DAILY_MAX_SLOTS) {
+        if (hasSdeConflict || (incomingIsSde && occupiedOnDate > 0) || occupiedOnDate >= STUDIO_CONFIG.DAILY_MAX_SLOTS) {
           return NextResponse.json(
             {
               success: false,
-              error: `Selected slot (${body.slotDate}) just reached full studio capacity. Please choose the next available date.`,
+              error: hasSdeConflict || (incomingIsSde && occupiedOnDate > 0)
+                ? `Selected date (${body.slotDate}) has an exclusive Same Day Edit conflict. Please choose another date.`
+                : `Selected slot (${body.slotDate}) just reached full studio capacity. Please choose the next available date.`,
             },
             { status: 409, headers: CORS_HEADERS }
           );
@@ -311,6 +321,20 @@ export async function POST(req: NextRequest) {
     // Save to MongoDB (await to guarantee persistence before serverless freeze) & reconcile clients
     if (isMongoConfigured()) {
       await saveBookingToMongo(finalBooking);
+      if (!exists) {
+        await saveActivityToMongo({
+          id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          type: "booking_created",
+          bookingId: finalBooking.id,
+          bookingCode: finalBooking.code,
+          clientName: finalBooking.coupleNames,
+          studioName: finalBooking.studioOrClient,
+          actorName: body.source === "website" ? "Website (book.rsegnr.in)" : "RSE Studio OS",
+          title: `નવું બુકિંગ આવ્યું (${finalBooking.code})`,
+          detail: `${finalBooking.coupleNames} · ${finalBooking.packageType || ""} · સ્લોટ: ${finalBooking.slotDate}`,
+          createdAt: new Date().toISOString(),
+        }).catch(() => false);
+      }
       try {
         const existingClients = await fetchClientsFromMongo();
         const reconciled = reconcileClientsFromBookings(

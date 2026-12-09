@@ -177,6 +177,13 @@ export interface Booking {
   correctionDueAt?: string;      // 7-day countdown deadline
   revisionRound?: number;        // 0 = v1 Initial, 1 = Rev 1, 2 = Rev 2 ...
   revisionNotes?: string;        // Summary of feedback/changes
+  correctionsLog?: {
+    id: string;
+    date: string;
+    round: number;
+    note: string;
+    loggedBy?: string;
+  }[];
 
   // Delay & Reschedule Tracking
   delayDays?: number;            // Extra delay days cascaded from OS
@@ -252,5 +259,34 @@ export interface Invoice {
   };
   createdAt: string;            // ISO
   updatedAt?: string;
+}
+
+// ─── Activity & Audit Log (એક્ટિવિટી શીટ + રીઅલ-ટાઇમ નોટિફિકેશન) ─────
+
+export type ActivityEventType =
+  | "booking_created"
+  | "task_assigned"
+  | "status_changed"
+  | "work_link_added"
+  | "revision_logged"
+  | "payment_recorded"
+  | "email_sent"
+  | "booking_updated"
+  | "booking_deleted";
+
+export interface StudioActivityLog {
+  id: string;
+  type: ActivityEventType;
+  bookingId?: string;
+  bookingCode?: string;
+  clientName?: string;
+  studioName?: string;
+  actorId?: string;
+  actorName: string;
+  targetStaffId?: string;
+  targetStaffName?: string;
+  title: string;
+  detail?: string;
+  createdAt: string; // ISO timestamp
 }
 

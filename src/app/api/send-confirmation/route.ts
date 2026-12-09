@@ -33,7 +33,10 @@ export async function POST(req: Request) {
     } = body;
 
     // Protect internal studio email triggers from unauthorized public callers
-    if ((type === "task_assigned" || type === "footage_reminder") && !isAuthorizedStudioRequest(req)) {
+    if (
+      (type === "task_assigned" || type === "footage_reminder" || type === "work_link_email") &&
+      !isAuthorizedStudioRequest(req)
+    ) {
       return NextResponse.json(
         { success: false, error: "Unauthorized internal email trigger." },
         { status: 403 }
@@ -47,6 +50,73 @@ export async function POST(req: Request) {
     const senderEmail = process.env.ZOHO_EMAIL || "Hello@rse-edit.com";
     const adminAlertRecipients =
       process.env.ADMIN_ALERT_EMAIL || "Hello@rse-edit.com, keyur@rse-edit.com, redofficegnr@gmail.com";
+
+    // -1. DIRECT WORK LINK / REVIEW EMAIL TO CLIENT (Ideal for Foreign Clients)
+    if (type === "work_link_email") {
+      const workLink = body.workLink || body.frameIoLink || rawLink || "";
+      const customMessage = typeof body.customMessage === "string" ? body.customMessage.trim() : "";
+      const emailSubject =
+        body.customSubject ||
+        `🎬 [Preview Ready] ${bookingCode || "Project"} • ${clientName || "Film"} | RSE Post Production House`;
+
+      const safeLink = escapeHtml(workLink);
+      const safeName = escapeHtml(studioName || clientName || "Client");
+      const safeCouple = escapeHtml(clientName || "Your Film");
+      const safeCode = escapeHtml(bookingCode || "RSE");
+      const safeCustom = escapeHtml(customMessage);
+
+      const workText = `Hello ${studioName || clientName || "Client"},
+
+Your edit/review link for ${bookingCode || ""} (${clientName || "Project"}) is ready!
+
+Work / Preview Link: ${workLink || "Link attached"}
+${deliveryDate ? `Estimated Delivery Date: ${deliveryDate}` : ""}
+${customMessage ? `\nNote: ${customMessage}` : ""}
+
+Please review and share your feedback or revisions directly by replying to this email or on WhatsApp.
+
+Warm regards,
+RSE Post Production House
+Gandhinagar, Gujarat | ${senderEmail}`.trim();
+
+      const workHtml = `
+<!DOCTYPE html>
+<html>
+<body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#FAF8F5;padding:24px;color:#1C1C1E;">
+  <div style="max-width:580px;margin:0 auto;background:#fff;border-radius:18px;border:1px solid #E4E1DA;overflow:hidden;">
+    <div style="background:#6B2E4C;padding:20px 24px;color:#fff;">
+      <div style="font-size:11px;text-transform:uppercase;letter-spacing:1px;color:#FDE68A;font-weight:bold;">RSE | Post Production House</div>
+      <h2 style="margin:4px 0 0;font-size:18px;">Review / Work Link Ready: ${safeCode}</h2>
+    </div>
+    <div style="padding:22px 24px;font-size:13px;line-height:1.65;">
+      <p style="margin:0 0 12px;">Hello <strong>${safeName}</strong>,</p>
+      <p style="margin:0 0 16px;color:#4A4A4C;">Your post-production edit for <strong>${safeCouple}</strong> (${safeCode}) is ready to review.</p>
+      ${
+        workLink
+          ? `<div style="margin:18px 0;text-align:center;">
+               <a href="${safeLink}" style="display:inline-block;background:#6B2E4C;color:#ffffff;text-decoration:none;font-weight:bold;padding:12px 24px;border-radius:10px;font-size:13px;">Open Preview / Work Link ↗</a>
+               <div style="margin-top:8px;font-size:11px;color:#6E6E73;word-break:break-all;">${safeLink}</div>
+             </div>`
+          : ""
+      }
+      ${safeCustom ? `<div style="padding:12px;border-radius:10px;background:#FAF9F6;border:1px solid #E4E1DA;margin-top:12px;">${safeCustom}</div>` : ""}
+      <p style="margin:18px 0 0;color:#6E6E73;font-size:12px;">Please review the timeline and let us know if any revisions are required.</p>
+    </div>
+    <div style="background:#FAF9F6;padding:12px 24px;font-size:11px;color:#8E8E93;border-top:1px solid #E4E1DA;">
+      Red Smile Entertainments · RSE Post Production House · Gandhinagar
+    </div>
+  </div>
+</body>
+</html>`.trim();
+
+      const res = await sendZohoEmail({
+        to: clientEmail,
+        subject: emailSubject,
+        text: workText,
+        html: workHtml,
+      });
+      return NextResponse.json({ success: res.success, message: res.message, recipient: clientEmail });
+    }
 
     // 0. TASK ASSIGNMENT EMAIL TO EDITOR / TEAM MEMBER
     if (type === "task_assigned") {

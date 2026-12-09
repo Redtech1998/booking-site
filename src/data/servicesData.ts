@@ -101,6 +101,38 @@ export const FOREIGN_SERVICES: ServiceDefinition[] = [
 // 🇮🇳 2. Indian Client Services (Official RSE Master Pricing)
 export const INDIAN_SERVICES: ServiceDefinition[] = [
   {
+    id: "in_sde_local",
+    name: "Same Day Edit (SDE) — Gandhinagar / Ahmedabad",
+    region: "indian",
+    editorDays: 1,
+    clientDays: 0,
+    description:
+      "On-location / live-day Same Day Edit delivered the same night (Gandhinagar & Ahmedabad — full studio exclusivity for that day).",
+    category: "wedding",
+    pricingType: "fixed",
+    basePriceINR: 12000,
+    unitName: "UNT",
+    sacCode: "998386",
+    gstPercent: 0,
+    pricingNote: "₹12,000 (Gandhinagar / Ahmedabad · Exclusive Full Day)",
+  },
+  {
+    id: "in_sde_outstation",
+    name: "Same Day Edit (SDE) — Outstation (બહારગામ)",
+    region: "indian",
+    editorDays: 1,
+    clientDays: 0,
+    description:
+      "Outside Gandhinagar & Ahmedabad Same Day Edit (exclusive full day locked — no other studio work accepted on that date).",
+    category: "wedding",
+    pricingType: "fixed",
+    basePriceINR: 15000,
+    unitName: "UNT",
+    sacCode: "998386",
+    gstPercent: 0,
+    pricingNote: "₹15,000 (Outside Gandhinagar/Ahmedabad · Exclusive Full Day)",
+  },
+  {
     id: "in_wedding_highlight",
     name: "Wedding Highlight (3 to 5 min)",
     region: "indian",
@@ -231,6 +263,23 @@ export const INDIAN_SERVICES: ServiceDefinition[] = [
 ];
 
 export const ALL_SERVICES = [...FOREIGN_SERVICES, ...INDIAN_SERVICES];
+
+export function isSameDayEditServiceId(serviceId?: string): boolean {
+  return serviceId === "in_sde_local" || serviceId === "in_sde_outstation";
+}
+
+export function isSameDayEditBooking(booking: {
+  serviceId?: string;
+  serviceIds?: string[];
+  packageType?: string;
+}): boolean {
+  if (isSameDayEditServiceId(booking.serviceId)) return true;
+  if (Array.isArray(booking.serviceIds) && booking.serviceIds.some(isSameDayEditServiceId)) {
+    return true;
+  }
+  const pkg = (booking.packageType || "").toLowerCase();
+  return pkg.includes("same day edit") || pkg.includes("(sde)");
+}
 
 // ─── Studio Capacity & Operational Constants ────────────────────────
 export const STUDIO_CONFIG = {

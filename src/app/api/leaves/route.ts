@@ -3,6 +3,7 @@ import { LeaveRequest } from "@/types";
 import fs from "fs";
 import path from "path";
 import { isMongoConfigured, fetchLeavesFromMongo, saveLeaveToMongo } from "@/lib/mongodb";
+import { isAuthorizedStudioRequest, unauthorizedStudioResponse } from "@/lib/studioAuth";
 
 const DATA_FILE = path.join(process.cwd(), "src/data/leaves-live.json");
 const TMP_FILE = "/tmp/rse_leaves_live.json";
@@ -38,7 +39,8 @@ export async function OPTIONS() {
   return new NextResponse(null, { status: 200, headers: CORS_HEADERS });
 }
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  if (!isAuthorizedStudioRequest(req)) return unauthorizedStudioResponse(CORS_HEADERS);
   if (isMongoConfigured()) {
     try {
       const mongoLeaves = await fetchLeavesFromMongo();
@@ -60,6 +62,7 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
+  if (!isAuthorizedStudioRequest(req)) return unauthorizedStudioResponse(CORS_HEADERS);
   try {
     const leave: LeaveRequest = await req.json();
     if (!leave || !leave.id || !leave.staffId) {

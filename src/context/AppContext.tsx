@@ -10,6 +10,8 @@ import {
   AttendanceRecord,
   LeaveRequest,
   Invoice,
+  StudioActivityLog,
+  ActivityEventType,
 } from "@/types";
 import {
   STAFF as SEED_STAFF,
@@ -24,6 +26,8 @@ import {
   STUDIO_CONFIG,
   DEFAULT_HOLIDAYS,
   StudioHoliday,
+  isSameDayEditBooking,
+  isSameDayEditServiceId,
 } from "@/data/servicesData";
 import { generateBookingCode } from "@/lib/bookingCode";
 import { reconcileClientsFromBookings } from "@/lib/clientSync";
@@ -95,6 +99,22 @@ interface AppState {
   updateInvoice: (inv: Invoice) => Promise<void>;
   deleteInvoice: (id: string) => Promise<void>;
 
+  // Activity Audit Log & Notifications
+  activities: StudioActivityLog[];
+  logActivity: (params: {
+    type: ActivityEventType;
+    bookingId?: string;
+    bookingCode?: string;
+    clientName?: string;
+    studioName?: string;
+    targetStaffId?: string;
+    targetStaffName?: string;
+    title: string;
+    detail?: string;
+    actorName?: string;
+    actorId?: string;
+  }) => void;
+
   // Services & Capacity
   services: ServiceDefinition[];
   updateServicePrice: (serviceId: string, newPriceINR: number) => void;
@@ -140,10 +160,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // Bookings & Clients
   const [bookings, setBookings] = useState<Booking[]>(SEED_BOOKINGS);
   const [publicOccupiedByDate, setPublicOccupiedByDate] = useState<Record<string, number>>({});
+  const [publicExclusiveSdeDates, setPublicExclusiveSdeDates] = useState<Record<string, boolean>>({});
   const [publicActiveEditsCount, setPublicActiveEditsCount] = useState<number>(0);
   const [availabilityLoaded, setAvailabilityLoaded] = useState<boolean>(false);
   const [clients, setClients] = useState<Client[]>(SEED_CLIENTS);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [activities, setActivities] = useState<StudioActivityLog[]>([]);
   const [services, setServices] = useState<ServiceDefinition[]>(ALL_SERVICES);
   const [holidays, setHolidays] = useState<StudioHoliday[]>(DEFAULT_HOLIDAYS);
   const [hydrated, setHydrated] = useState(false);
@@ -162,11 +184,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             if (data?.occupiedByDate && typeof data.occupiedByDate === "object") {
               setPublicOccupiedByDate(data.occupiedByDate);
             }
+            if (data?.exclusiveSdeDates && typeof data.exclusiveSdeDates === "object") {
+              setPublicExclusiveSdeDates(data.exclusiveSdeDates);
+            }
             if (typeof data?.activeEditsCount === "number") {
               setPublicActiveEditsCount(data.activeEditsCount);
             }
             if (Array.isArray(data?.holidays) && data.holidays.length > 0) {
               setHolidays(data.holidays);
+            }
+            if (Array.isArray(data?.servicesCatalog) && data.servicesCatalog.length > 0) {
+              setServices(data.servicesCatalog);
             }
             setAvailabilityLoaded(true);
           }
@@ -325,9 +353,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (res.ok) {
           const data = await res.json();
           const st = data?.settings;
-          const baseList: ServiceDefinition[] =
+          const catalogFromDb: ServiceDefinition[] =
             Array.isArray(st?.servicesCatalog) && st.servicesCatalog.length > 0
               ? st.servicesCatalog
+              : [];
+          const dbIds = new Set(catalogFromDb.map((s) => s.id));
+          const baseList: ServiceDefinition[] =
+            catalogFromDb.length > 0
+              ? [...catalogFromDb, ...ALL_SERVICES.filter((def) => !dbIds.has(def.id))]
               : ALL_SERVICES;
           if (st?.servicePrices && typeof st.servicePrices === "object") {
             setServices(
@@ -337,7 +370,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                   : srv
               )
             );
-          } else if (Array.isArray(st?.servicesCatalog) && st.servicesCatalog.length > 0) {
+          } else {
             setServices(baseList);
           }
           if (Array.isArray(st?.holidays) && st.holidays.length > 0) {
@@ -345,9 +378,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           }
         }
       } catch (_) {}
+
+      // 8. Activity Audit Log Sync (MongoDB Atlas)
+      try {
+        const res = await fetch("/api/activities", { cache: "no-store" });
+        if (res.ok) {
+          const data = await res.json();
+          if (data && Array.isArray(data.activities)) {
+            setActivities(data.activities);
+          }
+        }
+      } catch (_) {}
     };
 
     fetchStudioData();
+
+    // Also check daily Morning (9:30 AM IST) / Evening (8:30 PM IST) auto-digest schedule
+    const checkDigest = () => {
+      fetch("/api/digest/daily", { cache: "no-store" }).catch(() => {});
+    };
+    const digestTimer = setTimeout(checkDigest, 5000);
+    const digestInterval = setInterval(checkDigest, 60000);
 
     // Auto-poll server every 15 seconds for continuous real-time cross-device sync
     const interval = setInterval(fetchStudioData, 15000);
@@ -356,6 +407,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     window.addEventListener("storage", handleSync);
 
     return () => {
+      clearTimeout(digestTimer);
+      clearInterval(digestInterval);
       clearInterval(interval);
       window.removeEventListener("focus", handleSync);
       window.removeEventListener("storage", handleSync);
@@ -640,11 +693,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         };
       }
 
-      // 4. Daily Capacity check with multi-day editor blocking
-      // Public route uses PII-free server map; OS route computes live from bookings
+      // 4. Daily Capacity check with Same Day Edit full-day exclusivity & multi-day blocking
       let activeOccupied = 0;
+      let hasExclusiveSde = false;
       if (!isOsRoute) {
         activeOccupied = publicOccupiedByDate[dateStr] || 0;
+        hasExclusiveSde = Boolean(publicExclusiveSdeDates[dateStr]);
       } else {
         for (const b of bookings) {
           if (
@@ -653,6 +707,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             b.status === "in_client_review"
           ) {
             continue;
+          }
+
+          if (isSameDayEditBooking(b) && b.slotDate === dateStr) {
+            hasExclusiveSde = true;
+            activeOccupied = STUDIO_CONFIG.DAILY_MAX_SLOTS;
+            break;
           }
 
           const bStart = new Date(`${b.slotDate}T00:00:00`);
@@ -667,6 +727,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             activeOccupied += 1;
           }
         }
+      }
+
+      if (hasExclusiveSde) {
+        return {
+          isAvailable: false,
+          reason: "Same Day Edit બુક છે — આ દિવસે અન્ય કોઈ કામ લેવાશે નહીં",
+          occupiedCount: STUDIO_CONFIG.DAILY_MAX_SLOTS,
+          maxSlots: STUDIO_CONFIG.DAILY_MAX_SLOTS,
+        };
       }
 
       if (activeOccupied >= STUDIO_CONFIG.DAILY_MAX_SLOTS) {
@@ -684,7 +753,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         maxSlots: STUDIO_CONFIG.DAILY_MAX_SLOTS,
       };
     },
-    [bookings, holidays, isOsRoute, publicOccupiedByDate]
+    [bookings, holidays, isOsRoute, publicOccupiedByDate, publicExclusiveSdeDates]
   );
 
   // Helper: format Date as local YYYY-MM-DD (avoids UTC off-by-one shift in IST)
@@ -705,11 +774,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     ): string => {
       const svc = services.find((s) => s.id === serviceId);
       const standardDays =
-        customDays !== undefined && customDays > 0
+        customDays !== undefined && customDays >= 0
           ? customDays
           : svc
           ? svc.clientDays
           : 5;
+
+      // Same Day Edit (0 clientDays) delivers on the exact event/slot date without online buffer
+      if (isSameDayEditServiceId(serviceId) || standardDays === 0) {
+        return slotDateStr;
+      }
 
       const cursor = new Date(`${slotDateStr}T00:00:00`);
       let countedDays = 0;
@@ -796,6 +870,47 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
   };
 
+  const logActivity = useCallback(
+    (params: {
+      type: ActivityEventType;
+      bookingId?: string;
+      bookingCode?: string;
+      clientName?: string;
+      studioName?: string;
+      targetStaffId?: string;
+      targetStaffName?: string;
+      title: string;
+      detail?: string;
+      actorName?: string;
+      actorId?: string;
+    }) => {
+      const entry: StudioActivityLog = {
+        id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        type: params.type,
+        bookingId: params.bookingId,
+        bookingCode: params.bookingCode,
+        clientName: params.clientName,
+        studioName: params.studioName,
+        actorId: params.actorId ?? currentUser?.id,
+        actorName: params.actorName || currentUser?.name || "System",
+        targetStaffId: params.targetStaffId,
+        targetStaffName: params.targetStaffName,
+        title: params.title,
+        detail: params.detail,
+        createdAt: new Date().toISOString(),
+      };
+      setActivities((prev) => [entry, ...prev].slice(0, 300));
+      if (typeof window !== "undefined") {
+        fetch("/api/activities", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(entry),
+        }).catch(() => {});
+      }
+    },
+    [currentUser]
+  );
+
   // Synced Add Booking (awaits server persistence + returns authoritative server bookingCode)
   const addBookingSynced = useCallback(
     async (data: Omit<Booking, "id" | "code" | "createdAt">): Promise<Booking> => {
@@ -865,42 +980,99 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }).catch((e) => console.warn("Failed to sync booking to server:", e));
       }
 
+      logActivity({
+        type: "booking_created",
+        bookingId: newBooking.id,
+        bookingCode: newBooking.code,
+        clientName: newBooking.coupleNames,
+        studioName: newBooking.studioOrClient,
+        targetStaffId: newBooking.assignedTo,
+        targetStaffName: staff.find((s) => s.id === newBooking.assignedTo)?.name,
+        title: `નવું સ્લોટ બુકિંગ ઉમેરાયું (${newBooking.code})`,
+        detail: `${newBooking.coupleNames} · ${newBooking.packageType} · ડિલિવરી ${newBooking.deliveryDate}`,
+      });
+
       return newBooking;
     },
-    [bookings]
+    [bookings, logActivity, staff]
   );
 
   // Update Booking Complete
-  const updateBooking = useCallback((updatedBooking: Booking) => {
-    setBookings((prev) => {
-      const updated = prev.map((b) => (b.id === updatedBooking.id ? updatedBooking : b));
-      if (typeof window !== "undefined") {
-        fetch("/api/bookings", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(updatedBooking),
-        }).catch(() => {});
+  const updateBooking = useCallback(
+    (updatedBooking: Booking) => {
+      const prevMatch = bookings.find((b) => b.id === updatedBooking.id);
+      setBookings((prev) => {
+        const updated = prev.map((b) => (b.id === updatedBooking.id ? updatedBooking : b));
+        if (typeof window !== "undefined") {
+          fetch("/api/bookings", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(updatedBooking),
+          }).catch(() => {});
+        }
+        return updated;
+      });
+
+      const prevRev = prevMatch?.revisionRound || 0;
+      const nextRev = updatedBooking.revisionRound || 0;
+      if (nextRev > prevRev) {
+        logActivity({
+          type: "revision_logged",
+          bookingId: updatedBooking.id,
+          bookingCode: updatedBooking.code,
+          clientName: updatedBooking.coupleNames,
+          studioName: updatedBooking.studioOrClient,
+          targetStaffId: updatedBooking.assignedTo,
+          title: `ક્લાયન્ટ કરેક્શન / રિવિઝન Round #${nextRev} (${updatedBooking.code})`,
+          detail: updatedBooking.revisionNotes || "સુધારાની નોંધ ઉમેરાઈ",
+        });
+      } else {
+        logActivity({
+          type: "booking_updated",
+          bookingId: updatedBooking.id,
+          bookingCode: updatedBooking.code,
+          clientName: updatedBooking.coupleNames,
+          studioName: updatedBooking.studioOrClient,
+          title: `પ્રોજેક્ટ વિગતો અપડેટ થઈ (${updatedBooking.code})`,
+          detail: `${updatedBooking.coupleNames} · ડિલિવરી: ${updatedBooking.deliveryDate}`,
+        });
       }
-      return updated;
-    });
-  }, []);
+    },
+    [bookings, logActivity]
+  );
 
   // Delete Booking (Admin)
-  const deleteBooking = useCallback((id: string) => {
-    setBookings((prev) => {
-      const updated = prev.filter((b) => b.id !== id);
-      if (typeof window !== "undefined") {
-        fetch(`/api/bookings?id=${encodeURIComponent(id)}`, {
-          method: "DELETE",
-        }).catch(() => {});
+  const deleteBooking = useCallback(
+    (id: string) => {
+      const prevMatch = bookings.find((b) => b.id === id);
+      setBookings((prev) => {
+        const updated = prev.filter((b) => b.id !== id);
+        if (typeof window !== "undefined") {
+          fetch(`/api/bookings?id=${encodeURIComponent(id)}`, {
+            method: "DELETE",
+          }).catch(() => {});
+        }
+        return updated;
+      });
+      if (prevMatch) {
+        logActivity({
+          type: "booking_deleted",
+          bookingId: id,
+          bookingCode: prevMatch.code,
+          clientName: prevMatch.coupleNames,
+          studioName: prevMatch.studioOrClient,
+          title: `બુકિંગ ડિલીટ કરાયું (${prevMatch.code})`,
+          detail: prevMatch.coupleNames,
+        });
       }
-      return updated;
-    });
-  }, []);
+    },
+    [bookings, logActivity]
+  );
 
   // Update Booking Status
   const updateBookingStatus = useCallback(
     (id: string, status: BookingStatus) => {
+      const prevMatch = bookings.find((b) => b.id === id);
       setBookings((prev) => {
         const updated = prev.map((b) => (b.id === id ? { ...b, status } : b));
         const currentTarget = updated.find((b) => b.id === id);
@@ -913,13 +1085,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
         return updated;
       });
+      if (prevMatch) {
+        logActivity({
+          type: "status_changed",
+          bookingId: prevMatch.id,
+          bookingCode: prevMatch.code,
+          clientName: prevMatch.coupleNames,
+          studioName: prevMatch.studioOrClient,
+          targetStaffId: prevMatch.assignedTo,
+          title: `સ્ટેજ બદલાયો (${prevMatch.code})`,
+          detail: `${prevMatch.coupleNames}: ${prevMatch.status} → ${status}`,
+        });
+      }
     },
-    []
+    [bookings, logActivity]
   );
 
   // Assign Booking to Editor (also triggers automatic Zoho assignment email)
   const assignBooking = useCallback(
     (id: string, staffId: string) => {
+      const prevMatch = bookings.find((b) => b.id === id);
+      const assignee = staff.find((s) => s.id === staffId);
       setBookings((prev) => {
         const updated = prev.map((b) => (b.id === id ? { ...b, assignedTo: staffId } : b));
         const currentTarget = updated.find((b) => b.id === id);
@@ -930,7 +1116,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             body: JSON.stringify(currentTarget),
           }).catch(() => {});
 
-          const assignee = staff.find((s) => s.id === staffId);
           if (assignee?.email) {
             fetch("/api/send-confirmation", {
               method: "POST",
@@ -954,8 +1139,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
         return updated;
       });
+
+      if (prevMatch) {
+        logActivity({
+          type: "task_assigned",
+          bookingId: prevMatch.id,
+          bookingCode: prevMatch.code,
+          clientName: prevMatch.coupleNames,
+          studioName: prevMatch.studioOrClient,
+          targetStaffId: staffId,
+          targetStaffName: assignee?.name || "Unassigned",
+          title: assignee
+            ? `${assignee.name} ને ટાસ્ક સોંપાયું (${prevMatch.code})`
+            : `ટાસ્ક અન-અસાઇન થયું (${prevMatch.code})`,
+          detail: `${prevMatch.coupleNames} · ડિલિવરી: ${prevMatch.deliveryDate}`,
+        });
+      }
     },
-    [staff]
+    [bookings, logActivity, staff]
   );
 
   // Record Payment inside Client Account Ledger & sync booking + client balances
@@ -1018,34 +1219,64 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setClients((prevClients) => reconcileClientsFromBookings(updatedBookings, prevClients));
         return updatedBookings;
       });
+
+      const paidMatch = bookings.find((b) => b.id === bookingId);
+      if (paidMatch) {
+        logActivity({
+          type: "payment_recorded",
+          bookingId: paidMatch.id,
+          bookingCode: paidMatch.code,
+          clientName: paidMatch.coupleNames,
+          studioName: paidMatch.studioOrClient,
+          title: `પેમેન્ટ જમા થયું: ₹${amountPaidNow.toLocaleString("en-IN")} (${paidMatch.code})`,
+          detail: `${mode}${note ? ` · ${note}` : ""}`,
+        });
+      }
     },
-    []
+    [bookings, logActivity]
   );
 
   // Update Frame.io link
-  const updateFrameIo = useCallback((id: string, frameIoLink: string) => {
-    setBookings((prev) => {
-      const updated = prev.map((b) =>
-        b.id === id
-          ? {
-              ...b,
-              frameIoLink,
-              status: "preview_sent" as BookingStatus,
-              previewSentAt: new Date().toISOString(),
-            }
-          : b
-      );
-      const currentTarget = updated.find((b) => b.id === id);
-      if (currentTarget && typeof window !== "undefined") {
-        fetch("/api/bookings", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(currentTarget),
-        }).catch(() => {});
+  const updateFrameIo = useCallback(
+    (id: string, frameIoLink: string) => {
+      const prevMatch = bookings.find((b) => b.id === id);
+      setBookings((prev) => {
+        const updated = prev.map((b) =>
+          b.id === id
+            ? {
+                ...b,
+                frameIoLink,
+                status: "preview_sent" as BookingStatus,
+                previewSentAt: new Date().toISOString(),
+              }
+            : b
+        );
+        const currentTarget = updated.find((b) => b.id === id);
+        if (currentTarget && typeof window !== "undefined") {
+          fetch("/api/bookings", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(currentTarget),
+          }).catch(() => {});
+        }
+        return updated;
+      });
+
+      if (prevMatch) {
+        logActivity({
+          type: "work_link_added",
+          bookingId: prevMatch.id,
+          bookingCode: prevMatch.code,
+          clientName: prevMatch.coupleNames,
+          studioName: prevMatch.studioOrClient,
+          targetStaffId: prevMatch.assignedTo,
+          title: `કામની / પ્રિવ્યૂ લિંક અપલોડ થઈ (${prevMatch.code})`,
+          detail: `${prevMatch.coupleNames} · ${frameIoLink}`,
+        });
       }
-      return updated;
-    });
-  }, []);
+    },
+    [bookings, logActivity]
+  );
 
   // Reschedule Booking
   const rescheduleBooking = useCallback(
@@ -1345,6 +1576,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         addInvoice,
         updateInvoice,
         deleteInvoice,
+        activities,
+        logActivity,
         services,
         updateServicePrice,
         addServiceItem,

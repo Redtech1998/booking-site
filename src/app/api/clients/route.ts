@@ -10,6 +10,7 @@ import {
   fetchBookingsFromMongo,
 } from "@/lib/mongodb";
 import { reconcileClientsFromBookings } from "@/lib/clientSync";
+import { isAuthorizedStudioRequest, unauthorizedStudioResponse } from "@/lib/studioAuth";
 
 const DATA_FILE = path.join(process.cwd(), "src/data/clients-live.json");
 const TMP_FILE = "/tmp/rse_clients_live.json";
@@ -58,7 +59,8 @@ export async function OPTIONS() {
 }
 
 // GET /api/clients -> returns permanent client records reconciled automatically from all bookings
-export async function GET() {
+export async function GET(req: NextRequest) {
+  if (!isAuthorizedStudioRequest(req)) return unauthorizedStudioResponse(CORS_HEADERS);
   if (isMongoConfigured()) {
     try {
       const [mongoClients, mongoBookings] = await Promise.all([
@@ -96,6 +98,7 @@ export async function GET() {
 
 // POST /api/clients -> add or update permanent client record
 export async function POST(req: NextRequest) {
+  if (!isAuthorizedStudioRequest(req)) return unauthorizedStudioResponse(CORS_HEADERS);
   try {
     const client: Client = await req.json();
     if (!client || !client.id || !client.contactPerson) {

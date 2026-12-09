@@ -73,6 +73,7 @@ export default function BookingPortalPage() {
     findNextAvailableSlot,
     publicActiveEditsCount,
     availabilityLoaded,
+    services,
   } = useApp();
 
   const [mounted, setMounted] = useState(false);
@@ -270,9 +271,10 @@ export default function BookingPortalPage() {
     } catch (_) {}
   }, [studioName, contactPerson, coupleNames, whatsappNumber, clientEmail, city]);
 
-  // Services according to selected region (empty if no region chosen yet)
-  const availableServices =
-    region === "foreign" ? FOREIGN_SERVICES : region === "indian" ? INDIAN_SERVICES : [];
+  // Services according to selected region (dynamically synced from Studio OS catalog)
+  const availableServices = region
+    ? services.filter((s) => s.region === region)
+    : [];
 
   // Selected services list
   const selectedServicesList = availableServices.filter((s) =>
@@ -292,7 +294,7 @@ export default function BookingPortalPage() {
   // (e.g. Wedding Highlight (4d) + Traditional Film (5d) = 4 + 5 = 9 working days)
   const totalCombinedClientDays =
     selectedServicesList.length > 0
-      ? selectedServicesList.reduce((sum, s) => sum + (s.clientDays || 4), 0)
+      ? selectedServicesList.reduce((sum, s) => sum + (s.clientDays ?? 4), 0)
       : 0;
 
   // Delivery date calculation passing the accurate combined days

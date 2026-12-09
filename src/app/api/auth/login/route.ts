@@ -74,10 +74,16 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    return NextResponse.json({
+    const res = NextResponse.json({
       success: true,
-      user: found,
+      user: { ...found, password: "" },
     });
+    res.cookies.set("rse_os_token", "rse_studio_keyur", {
+      path: "/",
+      sameSite: "lax",
+      maxAge: 60 * 60 * 16,
+    });
+    return res;
   } catch (error) {
     return NextResponse.json(
       { success: false, error: `લોગિન સર્વર એરર: ${String(error)}` },

@@ -1,5 +1,5 @@
 import { MongoClient, Db } from "mongodb";
-import { Booking, Invoice, StaffMember, Client, AttendanceRecord, LeaveRequest } from "@/types";
+import { Booking, Invoice, StaffMember, Client, AttendanceRecord, LeaveRequest, StudioActivityLog } from "@/types";
 import { StudioHoliday, ServiceDefinition } from "@/data/servicesData";
 
 const uri = process.env.MONGODB_URI || "";
@@ -335,6 +335,8 @@ export interface PersistedStudioSettings {
   servicePrices?: Record<string, number>;
   servicesCatalog?: ServiceDefinition[];
   holidays?: StudioHoliday[];
+  lastMorningDigestDate?: string;
+  lastEveningDigestDate?: string;
   updatedAt?: string;
 }
 
@@ -368,6 +370,41 @@ export async function saveStudioSettingsToMongo(
     return true;
   } catch (err) {
     console.warn("Error saving studio settings to MongoDB:", err);
+    return false;
+  }
+}
+
+// ─── Activity Logs (એક્ટિવિટી શીટ + નોટિફિકેશન) ────────────────
+
+export async function fetchActivitiesFromMongo(limitCount = 250): Promise<StudioActivityLog[] | null> {
+  try {
+    const db = await getMongoDb();
+    if (!db) return null;
+    const collection = db.collection<StudioActivityLog>("activity_logs");
+    const docs = await collection
+      .find({})
+      .sort({ createdAt: -1 })
+      .limit(limitCount)
+      .toArray();
+    return docs.map((d: any) => {
+      const { _id, ...rest } = d;
+      return rest as StudioActivityLog;
+    });
+  } catch (err) {
+    console.warn("Error fetching activities from MongoDB:", err);
+    return null;
+  }
+}
+
+export async function saveActivityToMongo(entry: StudioActivityLog): Promise<boolean> {
+  try {
+    const db = await getMongoDb();
+    if (!db) return false;
+    const collection = db.collection("activity_logs");
+    await collection.updateOne({ id: entry.id }, { $set: entry }, { upsert: true });
+    return true;
+  } catch (err) {
+    console.warn("Error saving activity to MongoDB:", err);
     return false;
   }
 }
