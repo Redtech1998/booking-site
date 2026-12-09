@@ -106,6 +106,25 @@ export interface ReminderLog {
 
 export type SsdStatus = "not_sent" | "in_transit" | "received" | "dispatched_back";
 
+export type SopTemplateKey =
+  | "regular_traditional"
+  | "creative_highlight"
+  | "same_day_edit"
+  | "custom";
+
+export type SopStepStatus = "pending" | "in_progress" | "done" | "stuck" | "na";
+
+export interface SopStep {
+  id: string;
+  order: number;
+  title: string;
+  group: "prep" | "edit" | "delivery";
+  status: SopStepStatus;
+  updatedAt?: string;
+  updatedBy?: string;
+  note?: string;
+}
+
 export interface Booking {
   id: string;
   code: string;                  // RSE/NOV/029, RSE/DEC/001 …
@@ -170,6 +189,8 @@ export interface Booking {
   // Pipeline Status & Execution
   status: BookingStatus;
   assignedTo?: string;           // StaffMember.id (Editor)
+  sopTemplateKey?: SopTemplateKey;
+  sopSteps?: SopStep[];
 
   // Frame.io & Revisions
   frameIoLink?: string;

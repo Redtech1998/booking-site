@@ -272,6 +272,65 @@ export default function AiAdvisorPanel({
         </div>
       )}
 
+      {/* SOP Progress & Editor Bottlenecks Radar */}
+      {report.sopProgressList.length > 0 && (
+        <div className="bg-white rounded-2xl border border-[#E4E1DA] p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E1DA] pb-2">
+            <div className="flex items-center space-x-2">
+              <AlertTriangle className="h-4 w-4 text-[#6B2E4C]" />
+              <h4 className="text-sm font-bold text-[#1C1C1E]">
+                SOP પાર્ટ પ્રોગ્રેસ &amp; ક્યાં અટવાયા (Live Bottleneck Radar)
+              </h4>
+            </div>
+            {report.sopBottlenecks.length > 0 && (
+              <span className="px-2.5 py-0.5 rounded-full bg-red-100 text-red-800 text-[11px] font-bold">
+                ⚠️ {report.sopBottlenecks.length} અટકેલા કામ
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+            {report.sopProgressList.slice(0, 9).map((item) => {
+              const bObj = bookings.find((b) => b.id === item.bookingId);
+              return (
+                <button
+                  key={item.bookingId}
+                  type="button"
+                  onClick={() => bObj && onOpenBooking(bObj)}
+                  className={`text-left p-3 rounded-xl border transition cursor-pointer space-y-1.5 ${
+                    item.isStuck
+                      ? "bg-red-50/70 border-red-300 hover:border-red-400"
+                      : "bg-[#FAF9F6] border-[#E4E1DA] hover:border-[#6B2E4C]/40"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono font-bold text-[#6B2E4C]">{item.code}</span>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-white border border-black/10">
+                      {item.doneCount}/{item.totalCount} ({item.percent}%)
+                    </span>
+                  </div>
+                  <div className="font-bold text-[#1C1C1E] truncate">{item.coupleNames}</div>
+                  <div className="w-full h-1.5 rounded-full bg-black/10 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full ${item.isStuck ? "bg-red-600" : "bg-[#6B2E4C]"}`}
+                      style={{ width: `${item.percent}%` }}
+                    />
+                  </div>
+                  <div className="text-[11px] text-[#6E6E73] flex justify-between gap-2">
+                    <span className={item.isStuck ? "text-red-700 font-bold truncate" : "truncate"}>
+                      {item.isStuck ? `⚠️ ${item.currentStepTitle}` : `હાલ: ${item.currentStepTitle}`}
+                    </span>
+                    <span className="font-semibold text-[#1C1C1E] shrink-0">
+                      {item.editorName.split(" ")[0]}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Business Development Insights & 14-Day Capacity */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div className="bg-white rounded-2xl border border-[#E4E1DA] p-4 space-y-3">

@@ -18,6 +18,9 @@ import ServicesMasterCard from "@/components/os/ServicesMasterCard";
 import CreateInvoiceModal from "@/components/os/CreateInvoiceModal";
 import TaxInvoiceModal from "@/components/os/TaxInvoiceModal";
 import ActivitySheetView from "@/components/os/ActivitySheetView";
+import SopChecklistCard from "@/components/os/SopChecklistCard";
+import EditorAiUpdateBar from "@/components/os/EditorAiUpdateBar";
+import { summarizeSopProgress } from "@/lib/sopWorkflow";
 import { playStudioNotificationSound, showBrowserNotification } from "@/lib/soundAlerts";
 import {
   getEffectivePermissions,
@@ -36,6 +39,8 @@ import {
   LeaveType,
   Invoice,
   InvoiceItem,
+  SopStep,
+  SopTemplateKey,
 } from "@/types";
 import {
   Kanban,
@@ -1504,6 +1509,59 @@ export default function RseOsPage() {
   const isAdmin = hasExtendedWorkspace;
   const workspaceProjects = currentPerms.canViewAllBookings ? bookings : myTasks;
 
+  const handleSaveSopUpdate = ({
+    booking,
+    nextSteps,
+    templateKey,
+    suggestedStatus,
+    summaryTitle,
+    isStuckAlert,
+    stuckNote,
+  }: {
+    booking: Booking;
+    nextSteps: SopStep[];
+    templateKey?: SopTemplateKey;
+    suggestedStatus: BookingStatus | null;
+    summaryTitle: string;
+    isStuckAlert: boolean;
+    stuckNote?: string;
+  }) => {
+    const updated: Booking = {
+      ...booking,
+      sopTemplateKey: templateKey || booking.sopTemplateKey,
+      sopSteps: nextSteps,
+      status: suggestedStatus || booking.status,
+    };
+    updateBooking(updated);
+    if (selectedBookingForDetails?.id === booking.id) {
+      setSelectedBookingForDetails(updated);
+    }
+    logActivity({
+      type: isStuckAlert
+        ? "revision_logged"
+        : suggestedStatus
+        ? "status_changed"
+        : "booking_updated",
+      bookingId: booking.id,
+      bookingCode: booking.code,
+      clientName: booking.coupleNames,
+      studioName: booking.studioOrClient,
+      targetStaffId: booking.assignedTo,
+      title: isStuckAlert
+        ? `⚠️ અટકાવ નોંધાયો (${booking.code}): ${summaryTitle}`
+        : `SOP અપડેટ (${booking.code}): ${summaryTitle}`,
+      detail:
+        stuckNote ||
+        `${booking.coupleNames}${suggestedStatus ? ` · સ્ટેજ → ${suggestedStatus}` : ""}`,
+    });
+    setSyncNotice(
+      isStuckAlert
+        ? `⚠️ અટકાવ નોંધાયો: ${booking.code} (${summaryTitle})`
+        : `✓ SOP અપડેટ સેવ થયું (${booking.code})`
+    );
+    setTimeout(() => setSyncNotice(null), 4000);
+  };
+
   // Ensure active tab is permitted for current user
   const effectiveAdminTab: typeof adminTab = (() => {
     if (adminTab === "kanban") return "kanban";
@@ -2217,6 +2275,23 @@ export default function RseOsPage() {
                     </div>
                   </div>
 
+                  {/* AI Editor Work-Update Bot (1-Click Confirm) */}
+                  <EditorAiUpdateBar
+                    bookings={workspaceProjects}
+                    currentUserName={currentUser.name}
+                    onApplyProposal={(res) =>
+                      handleSaveSopUpdate({
+                        booking: res.booking,
+                        nextSteps: res.nextSteps,
+                        suggestedStatus: res.suggestedStatus,
+                        summaryTitle: res.summaryText,
+                        isStuckAlert: res.isStuckAlert,
+                        stuckNote:
+                          res.firstStepStatus === "stuck" ? res.summaryText : undefined,
+                      })
+                    }
+                  />
+
                   {/* Single-Line Filter Toolbar: Region Segmented Pill + Editor Capacity Filter */}
                   <div className="flex flex-wrap items-center justify-between gap-2 bg-white/80 px-3 py-2 rounded-2xl border border-[#E4E1DA]">
                     <div className="bg-[#EFECE6] p-0.5 rounded-xl flex items-center text-xs shrink-0">
@@ -2407,6 +2482,7 @@ export default function RseOsPage() {
                             const isLabhPancham = item.offerType === "labh_pancham_2026";
                             const isCurrentlyDragged = draggedBookingId === item.id;
                             const dateInfo = getDateStatus(item.slotDate, item.deliveryDate);
+                            const sopSum = summarizeSopProgress(item);
 
                             return (
                               <div
@@ -2567,6 +2643,44 @@ export default function RseOsPage() {
                                     {dateInfo.label}
                                   </span>
                                 </div>
+
+                                {/* Compact SOP Part Progress Bar */}
+                                {sopSum.totalCount > 0 && (
+                                  <div
+                                    className={`px-2 py-1.5 rounded-xl border text-[10px] space-y-1 ${
+                                      sopSum.stuckSteps.length > 0
+                                        ? "bg-red-50/70 border-red-200 text-red-900"
+                                        : "bg-[#FAF9F6] border-[#E5E5EA] text-[#3A3A3C]"
+                                    }`}
+                                  >
+                                    <div className="flex items-center justify-between gap-1.5">
+                                      <span className="truncate font-semibold">
+                                        {sopSum.stuckSteps.length > 0
+                                          ? `⚠️ અટકેલ: ${sopSum.stuckSteps[0].title}`
+                                          : sopSum.activeStep
+                                          ? `▶ ${sopSum.activeStep.title}`
+                                          : sopSum.percent === 100
+                                          ? "✓ બધા પાર્ટ પૂર્ણ"
+                                          : `SOP: ${sopSum.templateLabel.split(" / ")[0]}`}
+                                      </span>
+                                      <span className="font-mono font-bold shrink-0 text-[#6B2E4C]">
+                                        {sopSum.doneCount}/{sopSum.totalCount}
+                                      </span>
+                                    </div>
+                                    <div className="w-full h-1 bg-[#E5E5EA] rounded-full overflow-hidden">
+                                      <div
+                                        className={`h-full rounded-full transition-all duration-300 ${
+                                          sopSum.stuckSteps.length > 0
+                                            ? "bg-red-500"
+                                            : sopSum.percent === 100
+                                            ? "bg-emerald-500"
+                                            : "bg-[#6B2E4C]"
+                                        }`}
+                                        style={{ width: `${sopSum.percent}%` }}
+                                      />
+                                    </div>
+                                  </div>
+                                )}
 
                                 {/* Footer: Editor + 1-Click WhatsApp + Advance Stage */}
                                 <div className="flex items-center justify-between pt-1.5 border-t border-[#F2F2F7] text-2xs">
@@ -4225,6 +4339,23 @@ export default function RseOsPage() {
           {/* ── EMPLOYEE TAB 1: MY TASKS ONLY ── */}
           {employeeTab === "tasks" && (
             <div className="space-y-4 animate-fadeIn">
+              {myTasks.length > 0 && (
+                <EditorAiUpdateBar
+                  bookings={myTasks}
+                  currentUserName={currentUser.name}
+                  onApplyProposal={(res) =>
+                    handleSaveSopUpdate({
+                      booking: res.booking,
+                      nextSteps: res.nextSteps,
+                      suggestedStatus: res.suggestedStatus,
+                      summaryTitle: res.summaryText,
+                      isStuckAlert: res.isStuckAlert,
+                      stuckNote:
+                        res.firstStepStatus === "stuck" ? res.summaryText : undefined,
+                    })
+                  }
+                />
+              )}
               {myTasks.length === 0 ? (
                 <div className="apple-glass-card rounded-2xl p-10 text-center space-y-2">
                   <CheckCircle2 className="h-10 w-10 text-emerald-500 mx-auto" />
@@ -4294,6 +4425,24 @@ export default function RseOsPage() {
                           </div>
                         )}
                       </div>
+
+                      {/* Service SOP Checklist */}
+                      <SopChecklistCard
+                        booking={task}
+                        currentUserName={currentUser.name}
+                        canEditStructure={false}
+                        onSaveSop={(payload) =>
+                          handleSaveSopUpdate({
+                            booking: task,
+                            nextSteps: payload.steps,
+                            templateKey: payload.templateKey,
+                            suggestedStatus: payload.suggestedStatus,
+                            summaryTitle: payload.changedStepTitle || "SOP પાર્ટ અપડેટ",
+                            isStuckAlert: payload.nextStatus === "stuck",
+                            stuckNote: payload.stuckNote,
+                          })
+                        }
+                      />
 
                       {/* Assets Button */}
                       <a
@@ -6644,6 +6793,24 @@ export default function RseOsPage() {
                     );
                   })()}
                 </div>
+
+                {/* Service SOP Parts Checklist */}
+                <SopChecklistCard
+                  booking={selectedBookingForDetails}
+                  currentUserName={currentUser.name}
+                  canEditStructure={currentPerms.canEditBooking || isSuperAdmin}
+                  onSaveSop={(payload) =>
+                    handleSaveSopUpdate({
+                      booking: selectedBookingForDetails,
+                      nextSteps: payload.steps,
+                      templateKey: payload.templateKey,
+                      suggestedStatus: payload.suggestedStatus,
+                      summaryTitle: payload.changedStepTitle || "SOP પાર્ટ અપડેટ",
+                      isStuckAlert: payload.nextStatus === "stuck",
+                      stuckNote: payload.stuckNote,
+                    })
+                  }
+                />
 
                 {/* Notes */}
                 {selectedBookingForDetails.notes && (
