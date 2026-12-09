@@ -246,7 +246,11 @@ export default function RseOsPage() {
   const [selectedEditorFilter, setSelectedEditorFilter] = useState<string | null>(null);
 
   // Helper to generate professional 1-Click WhatsApp stage messages
-  const getWhatsAppStageMessage = (booking: Booking, stageId?: string): string => {
+  const getWhatsAppStageMessage = (
+    booking: Booking,
+    stageId?: string,
+    includePricing = true
+  ): string => {
     const stage = stageId || booking.status;
     const couple = booking.coupleNames || "પ્રોજેક્ટ";
     const code = booking.code || "RSE";
@@ -279,13 +283,25 @@ export default function RseOsPage() {
       }
       case "ready_for_final": {
         const balance = booking.pricing?.finalAmount || 0;
-        return `નમસ્તે ${studio},\nઆપનો પ્રોજેક્ટ ${code} (${couple}) ફાઇનલ માસ્ટર એક્સપોર્ટ રેડી છે!\nઆખરી ૫૦% પેમેન્ટ (₹${balance.toLocaleString("en-IN")}) જમા કરાવીને ફુલ ક્વોલિટી વિડીયો મેળવી શકો છો.\n- RSE Post Production House`;
+        const amtText = includePricing && balance > 0 ? ` (₹${balance.toLocaleString("en-IN")})` : "";
+        return `નમસ્તે ${studio},\nઆપનો પ્રોજેક્ટ ${code} (${couple}) ફાઇનલ માસ્ટર એક્સપોર્ટ રેડી છે!\nઆખરી ૫૦% પેમેન્ટ${amtText} જમા કરાવીને ફુલ ક્વોલિટી વિડીયો મેળવી શકો છો.\n- RSE Post Production House`;
       }
       case "delivered_done":
         return `નમસ્તે ${studio},\nઆપનો પ્રોજેક્ટ ${code} (${couple}) સફળતાપૂર્વક ડિલિવર થઈ ગયો છે. RSE Post Production House સાથે કામ કરવા બદલ આભાર! 🙏\n- RSE Post Production House`;
       default:
         return `નમસ્તે ${studio},\nપ્રોજેક્ટ ${code} (${couple}) અંગે RSE Post Production House તરફથી સંપર્ક કરવામાં આવે છે.`;
     }
+  };
+
+  const getWhatsAppWorkLinkMessage = (booking: Booking, customLink?: string): string => {
+    const studio = booking.studioOrClient || booking.coupleNames || "Client";
+    const couple = booking.coupleNames || "પ્રોજેક્ટ";
+    const code = booking.code || "RSE";
+    const link = customLink || booking.frameIoLink || booking.onlineDriveLink || booking.rawLink || "";
+    if (link) {
+      return `નમસ્તે ${studio} 🙏\n\nઆપના પ્રોજેક્ટ *${code}* (${couple}) નું કામ / પ્રિવ્યૂ તૈયાર છે!\n\n🔗 કામની લિંક:\n${link}\n\nકૃપા કરીને ચેક કરી આપનો પ્રતિભાવ જણાવશો.\n- RSE Post Production House`;
+    }
+    return getWhatsAppStageMessage(booking, undefined, false);
   };
 
   const getWhatsAppUrl = (phoneStr: string, message: string): string => {
@@ -2251,12 +2267,21 @@ export default function RseOsPage() {
                                     {/* 1-Click WhatsApp Quick Action (Permission gated) */}
                                     {currentPerms.canViewClientContacts && item.phone && (
                                       <a
-                                        href={getWhatsAppUrl(item.phone, getWhatsAppStageMessage(item))}
+                                        href={getWhatsAppUrl(
+                                          item.phone,
+                                          item.frameIoLink
+                                            ? getWhatsAppWorkLinkMessage(item)
+                                            : getWhatsAppStageMessage(
+                                                item,
+                                                undefined,
+                                                currentPerms.canViewPricingAndInvoices
+                                              )
+                                        )}
                                         target="_blank"
                                         rel="noreferrer"
                                         onClick={(e) => e.stopPropagation()}
                                         className="px-2 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-600 text-emerald-800 hover:text-white transition text-2xs font-bold flex items-center space-x-0.5 border border-emerald-200"
-                                        title={`૧-ક્લિક વોટ્સએપ અપડેટ મોકલો (${stage.label})`}
+                                        title={`વોટ્સએપ દ્વારા કામની લિંક / અપડેટ મોકલો (${stage.label})`}
                                       >
                                         <Phone className="h-2.5 w-2.5" />
                                         <span>WA</span>
@@ -3855,8 +3880,8 @@ export default function RseOsPage() {
                         </select>
                       </div>
 
-                      {/* Frame.io link updater */}
-                      <div className="pt-1">
+                      {/* Frame.io link updater + Direct WhatsApp Work Link Send */}
+                      <div className="pt-1 space-y-2">
                         <button
                           type="button"
                           onClick={() => {
@@ -3867,6 +3892,34 @@ export default function RseOsPage() {
                         >
                           <span>{task.frameIoLink ? "✓ Frame.io લિંક સેટ થયેલ છે" : "+ Frame.io પ્રિવ્યૂ લિંક જોડો"}</span>
                         </button>
+
+                        {currentPerms.canViewClientContacts && task.phone && (
+                          <div className="flex flex-wrap gap-2">
+                            <a
+                              href={getWhatsAppUrl(
+                                task.phone,
+                                getWhatsAppWorkLinkMessage(task)
+                              )}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="flex-1 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition flex items-center justify-center space-x-1.5 shadow-sm"
+                            >
+                              <Send className="h-3.5 w-3.5" />
+                              <span>WhatsApp પર કામની લિંક મોકલો</span>
+                            </a>
+                            {task.whatsappGroupUrl && (
+                              <a
+                                href={task.whatsappGroupUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="py-2 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold text-xs transition flex items-center justify-center"
+                                title="ક્લાયન્ટ WhatsApp ગ્રુપ ખોલો"
+                              >
+                                ગ્રુપ ↗
+                              </a>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
                   );
@@ -5680,7 +5733,11 @@ export default function RseOsPage() {
                       <a
                         href={getWhatsAppUrl(
                           selectedBookingForDetails.phone,
-                          getWhatsAppStageMessage(selectedBookingForDetails)
+                          getWhatsAppStageMessage(
+                            selectedBookingForDetails,
+                            undefined,
+                            currentPerms.canViewPricingAndInvoices
+                          )
                         )}
                         target="_blank"
                         rel="noreferrer"
@@ -5691,7 +5748,11 @@ export default function RseOsPage() {
                       </a>
                     </div>
                     <div className="p-2.5 rounded-xl bg-white border border-emerald-200 text-2xs text-gray-800 font-sans whitespace-pre-line leading-relaxed shadow-2xs">
-                      {getWhatsAppStageMessage(selectedBookingForDetails)}
+                      {getWhatsAppStageMessage(
+                        selectedBookingForDetails,
+                        undefined,
+                        currentPerms.canViewPricingAndInvoices
+                      )}
                     </div>
                   </div>
                 )}
@@ -5916,8 +5977,8 @@ export default function RseOsPage() {
                   </a>
                 </div>
 
-                {/* Frame.io Link updater */}
-                <div>
+                {/* Frame.io Link updater + Direct WhatsApp Work Link Send */}
+                <div className="space-y-2">
                   <button
                     type="button"
                     onClick={() => {
@@ -5932,6 +5993,33 @@ export default function RseOsPage() {
                         : "+ Frame.io પ્રિવ્યૂ લિંક ઉમેરો"}
                     </span>
                   </button>
+
+                  {currentPerms.canViewClientContacts && selectedBookingForDetails.phone && (
+                    <div className="flex flex-wrap gap-2">
+                      <a
+                        href={getWhatsAppUrl(
+                          selectedBookingForDetails.phone,
+                          getWhatsAppWorkLinkMessage(selectedBookingForDetails)
+                        )}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="flex-1 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition flex items-center justify-center space-x-1.5 shadow-sm"
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                        <span>WhatsApp પર કામની લિંક મોકલો</span>
+                      </a>
+                      {selectedBookingForDetails.whatsappGroupUrl && (
+                        <a
+                          href={selectedBookingForDetails.whatsappGroupUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="py-2 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold text-xs transition flex items-center justify-center"
+                        >
+                          WhatsApp ગ્રુપ ↗
+                        </a>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Notes */}
@@ -5998,7 +6086,7 @@ export default function RseOsPage() {
                 <p>આ લિંક ક્લાયન્ટને મળ્યા પછી ૭ દિવસ સુધી રિવિઝન માન્ય રહેશે.</p>
               </div>
 
-              <div className="flex justify-end space-x-2 pt-2 border-t border-[#E5E5EA]">
+              <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[#E5E5EA]">
                 <button
                   type="button"
                   onClick={() => setFrameIoInputModalBooking(null)}
@@ -6018,6 +6106,30 @@ export default function RseOsPage() {
                 >
                   પ્રિવ્યૂ લિંક સેવ કરો
                 </button>
+                {currentPerms.canViewClientContacts && frameIoInputModalBooking.phone && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const trimmed = tempFrameIoLink.trim();
+                      if (trimmed) {
+                        updateFrameIo(frameIoInputModalBooking.id, trimmed);
+                      }
+                      const url = getWhatsAppUrl(
+                        frameIoInputModalBooking.phone,
+                        getWhatsAppWorkLinkMessage(
+                          frameIoInputModalBooking,
+                          trimmed || frameIoInputModalBooking.frameIoLink
+                        )
+                      );
+                      window.open(url, "_blank", "noopener,noreferrer");
+                      setFrameIoInputModalBooking(null);
+                    }}
+                    className="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center space-x-1.5"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    <span>સેવ &amp; WhatsApp મોકલો</span>
+                  </button>
+                )}
               </div>
             </div>
           </div>

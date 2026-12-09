@@ -2,11 +2,23 @@
   {
     "id": "s1",
     "baseSalary": 0,
-    "email": "keyur@rse-edit.com",
+    "email": "Keyur@rse-edit.com",
     "isActive": true,
     "name": "Keyur Rao",
     "password": "keyur@123",
-    "role": "admin"
+    "role": "admin",
+    "isSuperAdmin": true,
+    "permissions": {
+      "canViewAllBookings": true,
+      "canCreateBooking": true,
+      "canEditBooking": true,
+      "canDeleteBooking": true,
+      "canViewPricingAndInvoices": true,
+      "canViewClientContacts": true,
+      "canViewClientsDirectory": true,
+      "canManageStaffAndSalary": true,
+      "canManageSettings": true
+    }
   },
   {
     "id": "s2",
@@ -15,15 +27,37 @@
     "isActive": true,
     "name": "Nirali Dhorajiya",
     "password": "nirali@123",
-    "role": "admin"
+    "role": "editor",
+    "permissions": {
+      "canViewAllBookings": false,
+      "canCreateBooking": false,
+      "canEditBooking": false,
+      "canDeleteBooking": false,
+      "canViewPricingAndInvoices": false,
+      "canViewClientContacts": false,
+      "canViewClientsDirectory": false,
+      "canManageStaffAndSalary": false,
+      "canManageSettings": false
+    }
   },
   {
     "id": "s3",
-    "baseSalary": 0,
+    "baseSalary": 12000,
     "email": "jaydeep@rse-edit.com",
     "isActive": true,
     "name": "Jaydeep Tank",
     "password": "jaydeep@123",
-    "role": "editor"
+    "role": "editor",
+    "permissions": {
+      "canViewAllBookings": false,
+      "canCreateBooking": true,
+      "canEditBooking": false,
+      "canDeleteBooking": false,
+      "canViewPricingAndInvoices": false,
+      "canViewClientContacts": true,
+      "canViewClientsDirectory": false,
+      "canManageStaffAndSalary": false,
+      "canManageSettings": false
+    }
   }
 ]
