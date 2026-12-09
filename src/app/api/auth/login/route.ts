@@ -2,7 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 import fs from "fs";
 import path from "path";
 import { STAFF as SEED_STAFF } from "@/data/seed";
-import { fetchStaffFromMongo, isMongoConfigured, syncAllStaffToMongo } from "@/lib/mongodb";
+import {
+  fetchStaffFromMongo,
+  isMongoConfigured,
+  saveStaffMemberToMongo,
+  syncAllStaffToMongo,
+} from "@/lib/mongodb";
+import { hashPassword, verifyPassword } from "@/lib/passwordHash";
+import { createSignedSessionToken, STUDIO_COOKIE_NAME } from "@/lib/studioAuth";
 import { StaffMember } from "@/types";
 
 export const dynamic = "force-dynamic";
@@ -52,16 +59,27 @@ export async function POST(request: NextRequest) {
     }
 
     const found = staffList.find(
-      (s) =>
-        s.email.trim().toLowerCase() === cleanEmail &&
-        (s.password === rawPassword || s.password === rawPassword.trim())
+      (s) => s.email.trim().toLowerCase() === cleanEmail
     );
 
-    if (!found) {
+    const pwdCheck = verifyPassword(rawPassword, found?.password);
+    if (!found || !pwdCheck.valid) {
       return NextResponse.json(
         { success: false, error: "ઈમેઈલ અથવા પાસવર્ડ ખોટો છે." },
         { status: 401 }
       );
+    }
+
+    // Transparently upgrade legacy plaintext password to scrypt hash on first login
+    if (pwdCheck.needsRehash) {
+      const upgraded: StaffMember = { ...found, password: hashPassword(rawPassword.trim()) };
+      if (isMongoConfigured()) {
+        await saveStaffMemberToMongo(upgraded).catch(() => false);
+      }
+      try {
+        const updatedList = staffList.map((s) => (s.id === found.id ? upgraded : s));
+        fs.writeFileSync(DATA_FILE, JSON.stringify(updatedList, null, 2), "utf-8");
+      } catch {}
     }
 
     if (!found.isActive) {
@@ -74,13 +92,18 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const isHttps =
+      request.nextUrl.protocol === "https:" ||
+      request.headers.get("x-forwarded-proto") === "https";
     const res = NextResponse.json({
       success: true,
       user: { ...found, password: "" },
     });
-    res.cookies.set("rse_os_token", "rse_studio_keyur", {
+    res.cookies.set(STUDIO_COOKIE_NAME, createSignedSessionToken(), {
+      httpOnly: true,
       path: "/",
       sameSite: "lax",
+      secure: isHttps,
       maxAge: 60 * 60 * 16,
     });
     return res;

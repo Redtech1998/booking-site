@@ -5,7 +5,7 @@ const path = require("path");
 
 const LOCAL_URL = "http://localhost:3100/os";
 const LAN_URL = "http://RSEs-MacBook-Air.local:3100/os";
-const CLOUD_URL = "https://book.rsegnr.in/os?pass=rse2026";
+const CLOUD_URL = "https://book.rsegnr.in/os";
 const ICON_PATH = path.join(__dirname, "AppIcon.icns");
 
 function checkUrl(url, timeoutMs = 1500) {

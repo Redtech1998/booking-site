@@ -5,7 +5,12 @@ import Link from "next/link";
 import { useApp } from "@/context/AppContext";
 import { convertIndicDigitsToAscii } from "@/lib/phone";
 import { calculateRsePrice, parseDuration } from "@/lib/pricingCalculator";
-import { INDIAN_SERVICES, ServiceDefinition } from "@/data/servicesData";
+import {
+  INDIAN_SERVICES,
+  ServiceDefinition,
+  isSameDayEditBooking,
+  isSameDayEditServiceId,
+} from "@/data/servicesData";
 import MonthlyCalendarView from "@/components/os/MonthlyCalendarView";
 import ClientLedgerModal from "@/components/os/ClientLedgerModal";
 import AiAdvisorPanel from "@/components/os/AiAdvisorPanel";
@@ -210,34 +215,8 @@ export default function RseOsPage() {
     lastSyncedAt,
   } = useApp();
 
-  // Defense-in-depth: Allow localhost, studio Wi-Fi LAN (.local / private IPs), or authorized remote passkey/cookie
-  const [isBlockedDomain, setIsBlockedDomain] = useState(false);
-
-  useEffect(() => {
-    if (typeof window !== "undefined") {
-      const hostname = window.location.hostname;
-      const isLocalNet =
-        hostname.includes("localhost") ||
-        hostname.includes("127.0.0.1") ||
-        hostname.includes(".local") ||
-        hostname.startsWith("192.168.") ||
-        hostname.startsWith("10.") ||
-        /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(hostname);
-
-      const hasCookieAuth = document.cookie.includes("rse_os_token=rse_studio_keyur");
-      const search = window.location.search || "";
-      const hasQueryPass = search.includes("pass=rse2026") || search.includes("pin=8866");
-
-      if (!isLocalNet && !hasCookieAuth && !hasQueryPass) {
-        setIsBlockedDomain(true);
-        window.location.replace("/");
-      }
-    }
-  }, []);
-
-  if (isBlockedDomain) {
-    return null;
-  }
+  // Auth gate is enforced by server-verified login + HttpOnly signed session cookie + zero pre-login PII loading.
+  // No query passkey backdoor is accepted.
 
   // Cloud Sync notification toast
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
@@ -514,7 +493,9 @@ export default function RseOsPage() {
 
   const handleApplyCalculatedPriceToEdit = (serviceId: string, durationStr: string, qty: number = 1) => {
     if (!editFormData) return;
-    const res = calculateRsePrice(serviceId, durationStr, qty);
+    const liveSrv = services.find((s) => s.id === serviceId);
+    const liveRate = liveSrv?.ratePerMinute || liveSrv?.ratePerHour || liveSrv?.basePriceINR;
+    const res = calculateRsePrice(serviceId, durationStr, qty, liveRate);
     if (res.totalAmount > 0) {
       setEditFormData({
         ...editFormData,
@@ -972,18 +953,40 @@ export default function RseOsPage() {
     setShowLeaveApplyModal(false);
   };
 
-  // Add Booking Submit (with double-click guard)
+  // Add Booking Submit (with double-click & Same Day Edit exclusivity guard)
   const handleCreateBooking = (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmittingBooking || !formCouple.trim()) return;
+
+    const matchedService = services.find(
+      (s) => s.region === formRegion && s.name === formPackage
+    );
+    const isSdeRequest =
+      isSameDayEditServiceId(matchedService?.id) ||
+      formPackage.toLowerCase().includes("same day edit");
+    const activeOnDate = bookings.filter(
+      (b) =>
+        b.slotDate === formSlotDate &&
+        b.status !== "delivered_done" &&
+        b.status !== "preview_sent" &&
+        b.status !== "in_client_review"
+    );
+    const hasExistingSde = activeOnDate.some((b) => isSameDayEditBooking(b));
+    if (hasExistingSde || (isSdeRequest && activeOnDate.length > 0)) {
+      setSyncNotice(
+        hasExistingSde
+          ? `⚠️ ${formSlotDate} તારીખે Same Day Edit બુક છે — આ દિવસે અન્ય કોઈ કામ લઈ શકાય નહીં.`
+          : `⚠️ ${formSlotDate} તારીખે પહેલેથી અન્ય સ્લોટ બુક છે; Same Day Edit માટે સંપૂર્ણ ખાલી દિવસ પસંદ કરો.`
+      );
+      setTimeout(() => setSyncNotice(null), 5000);
+      return;
+    }
+
     setIsSubmittingBooking(true);
 
     const totalAmt = Number(formPrice) || 0;
     const advance = Number(formAdvanceAmount) || Math.round(totalAmt / 2);
     const finalAmt = Math.max(0, totalAmt - advance);
-    const matchedService = services.find(
-      (s) => s.region === formRegion && s.name === formPackage
-    );
 
     const created = addBooking({
       source: "manual",
@@ -999,7 +1002,7 @@ export default function RseOsPage() {
       serviceId: matchedService?.id || "manual_custom",
       packageType: formPackage,
       editorDays: matchedService?.editorDays || 3,
-      clientDays: formClientDays || matchedService?.clientDays || 5,
+      clientDays: formClientDays ?? matchedService?.clientDays ?? 5,
       deliveryMethod: formDeliveryMethod,
       rawLink: formRawLink.trim() || "https://drive.google.com/sample",
       notes: formNotes.trim(),

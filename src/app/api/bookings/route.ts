@@ -396,6 +396,15 @@ export async function DELETE(req: NextRequest) {
 
     if (isMongoConfigured()) {
       await deleteBookingFromMongo(id);
+      try {
+        const existingClients = await fetchClientsFromMongo();
+        if (Array.isArray(existingClients)) {
+          const reconciled = reconcileClientsFromBookings(updatedList, existingClients);
+          for (const rc of reconciled) {
+            await saveClientToMongo(rc);
+          }
+        }
+      } catch (_) {}
     }
 
     return NextResponse.json(

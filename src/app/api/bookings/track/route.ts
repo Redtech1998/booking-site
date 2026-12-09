@@ -51,9 +51,9 @@ export async function POST(req: NextRequest) {
       const codeMatch = (b.code || "").toLowerCase() === cleanLower;
       if (codeMatch) return true;
 
-      if (cleanDigits.length >= 6) {
+      if (cleanDigits.length >= 10) {
         const bDigits = (b.phone || "").replace(/\D/g, "");
-        if (bDigits && (bDigits === cleanDigits || bDigits.endsWith(cleanDigits.slice(-8)))) {
+        if (bDigits && bDigits.slice(-10) === cleanDigits.slice(-10)) {
           return true;
         }
       }

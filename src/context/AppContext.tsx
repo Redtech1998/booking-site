@@ -147,9 +147,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() || "";
   const isOsRoute = pathname.startsWith("/os");
 
-  // Authentication & Staff (Strict Login Required - No Auto-Login as Admin)
+  // Authentication & Staff (Strict Login Required - No Auto-Login as Admin; passwords stripped from client memory)
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
-  const [staff, setStaff] = useState<StaffMember[]>(SEED_STAFF);
+  const [staff, setStaff] = useState<StaffMember[]>(() =>
+    SEED_STAFF.map((s) => ({ ...s, password: "" }))
+  );
   const currentUser = useMemo(
     () => staff.find((s) => s.id === currentUserId && s.isActive) || null,
     [staff, currentUserId]
@@ -157,13 +159,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [attendance, setAttendance] = useState<AttendanceRecord[]>(SEED_ATTENDANCE);
   const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>(SEED_LEAVES);
 
-  // Bookings & Clients
-  const [bookings, setBookings] = useState<Booking[]>(SEED_BOOKINGS);
+  // Bookings & Clients (kept empty on client until verified login on /os)
+  const [bookings, setBookings] = useState<Booking[]>([]);
   const [publicOccupiedByDate, setPublicOccupiedByDate] = useState<Record<string, number>>({});
   const [publicExclusiveSdeDates, setPublicExclusiveSdeDates] = useState<Record<string, boolean>>({});
   const [publicActiveEditsCount, setPublicActiveEditsCount] = useState<number>(0);
   const [availabilityLoaded, setAvailabilityLoaded] = useState<boolean>(false);
-  const [clients, setClients] = useState<Client[]>(SEED_CLIENTS);
+  const [clients, setClients] = useState<Client[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [activities, setActivities] = useState<StudioActivityLog[]>([]);
   const [services, setServices] = useState<ServiceDefinition[]>(ALL_SERVICES);
@@ -227,48 +229,32 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (st) {
         const parsedStaff = JSON.parse(st);
         if (Array.isArray(parsedStaff) && parsedStaff.some((s: StaffMember) => s.email?.includes("@rse-edit.com"))) {
-          setStaff(parsedStaff);
-        } else {
-          setStaff(SEED_STAFF);
-          localStorage.setItem("rse_staff_v2", JSON.stringify(SEED_STAFF));
+          setStaff(parsedStaff.map((s: StaffMember) => ({ ...s, password: "" })));
         }
-      } else {
-        setStaff(SEED_STAFF);
       }
 
-      const att = localStorage.getItem("rse_attendance_v2");
-      if (att) setAttendance(JSON.parse(att));
+      if (sid) {
+        const att = localStorage.getItem("rse_attendance_v2");
+        if (att) setAttendance(JSON.parse(att));
 
-      const lv = localStorage.getItem("rse_leaves_v2");
-      if (lv) setLeaveRequests(JSON.parse(lv));
+        const lv = localStorage.getItem("rse_leaves_v2");
+        if (lv) setLeaveRequests(JSON.parse(lv));
 
-      // Force purge ONLY legacy dummy bookings from browser cache (never purge real RSE/NOV/001 client data)
-      try {
-        const legacyB = localStorage.getItem("rse_bookings_v2");
-        if (legacyB) {
+        try {
           localStorage.removeItem("rse_bookings_v2");
-        }
-        const b = localStorage.getItem("rse_bookings_v3");
-        if (b) {
-          const parsed = JSON.parse(b);
-          if (Array.isArray(parsed) && parsed.some((x: any) => x.coupleNames === "Karan & Tanya")) {
-            localStorage.setItem("rse_bookings_v3", JSON.stringify([]));
-            setBookings([]);
-          } else {
-            setBookings(parsed);
+          const b = localStorage.getItem("rse_bookings_v3");
+          if (b) {
+            const parsed = JSON.parse(b);
+            setBookings(Array.isArray(parsed) ? parsed : []);
           }
-        } else {
-          setBookings([]);
-        }
-      } catch (_) {
-        setBookings([]);
+        } catch (_) {}
+
+        const c = localStorage.getItem("rse_clients_v2");
+        if (c) setClients(JSON.parse(c));
+
+        const inv = localStorage.getItem("rse_invoices_v2");
+        if (inv) setInvoices(JSON.parse(inv));
       }
-
-      const c = localStorage.getItem("rse_clients_v2");
-      if (c) setClients(JSON.parse(c));
-
-      const inv = localStorage.getItem("rse_invoices_v2");
-      if (inv) setInvoices(JSON.parse(inv));
 
       const s = localStorage.getItem("rse_services_v2");
       if (s) setServices(JSON.parse(s));
@@ -277,8 +263,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (h) setHolidays(JSON.parse(h));
     } catch (_) {}
     setHydrated(true);
+  }, [isOsRoute]);
 
-    // Initial & continuous sync from local API & live website API (MongoDB Atlas synced)
+  // Initial & continuous sync ONLY after verified login on /os (Zero PII pre-login)
+  useEffect(() => {
+    if (!isOsRoute || !currentUserId) return;
+
     const fetchStudioData = async () => {
       // 1. Bookings Sync
       try {
@@ -413,17 +403,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       window.removeEventListener("focus", handleSync);
       window.removeEventListener("storage", handleSync);
     };
-  }, [isOsRoute]);
+  }, [isOsRoute, currentUserId]);
 
-  // Persist locally as fallback cache (OS route only)
+  // Persist locally as fallback cache (OS route only when logged in; never store passwords)
   useEffect(() => {
-    if (!hydrated || !isOsRoute) return;
+    if (!hydrated || !isOsRoute || !currentUserId) return;
     try {
-      if (currentUserId) sessionStorage.setItem("rse_session_user_id", currentUserId);
-      else sessionStorage.removeItem("rse_session_user_id");
+      sessionStorage.setItem("rse_session_user_id", currentUserId);
       localStorage.removeItem("rse_user_id");
 
-      localStorage.setItem("rse_staff_v2", JSON.stringify(staff));
+      localStorage.setItem(
+        "rse_staff_v2",
+        JSON.stringify(staff.map((m) => ({ ...m, password: "" })))
+      );
       localStorage.setItem("rse_attendance_v2", JSON.stringify(attendance));
       localStorage.setItem("rse_leaves_v2", JSON.stringify(leaveRequests));
       localStorage.setItem("rse_bookings_v3", JSON.stringify(bookings));
@@ -432,7 +424,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       localStorage.setItem("rse_services_v2", JSON.stringify(services));
       localStorage.setItem("rse_holidays_v2", JSON.stringify(holidays));
     } catch (_) {}
-  }, [currentUserId, staff, attendance, leaveRequests, bookings, clients, invoices, services, holidays, hydrated]);
+  }, [currentUserId, staff, attendance, leaveRequests, bookings, clients, invoices, services, holidays, hydrated, isOsRoute]);
 
   // Auth Functions — verifies live against MongoDB Atlas first, with local fallback if offline
   const login = useCallback(
@@ -482,6 +474,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const logout = useCallback(() => {
     setCurrentUserId(null);
+    setBookings([]);
+    setClients([]);
+    setInvoices([]);
+    setActivities([]);
+    try {
+      sessionStorage.removeItem("rse_session_user_id");
+      localStorage.removeItem("rse_bookings_v3");
+      localStorage.removeItem("rse_clients_v2");
+      localStorage.removeItem("rse_invoices_v2");
+      localStorage.removeItem("rse_staff_v2");
+      fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+    } catch {}
   }, []);
 
   // Staff Management
@@ -1047,6 +1051,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const prevMatch = bookings.find((b) => b.id === id);
       setBookings((prev) => {
         const updated = prev.filter((b) => b.id !== id);
+        setClients((prevClients) => reconcileClientsFromBookings(updated, prevClients));
         if (typeof window !== "undefined") {
           fetch(`/api/bookings?id=${encodeURIComponent(id)}`, {
             method: "DELETE",

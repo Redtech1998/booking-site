@@ -99,15 +99,31 @@ export function parseDuration(input: string, isHourlyContext: boolean = false): 
 export function calculateRsePrice(
   serviceId: string,
   durationInput: string,
-  quantity: number = 1
+  quantity: number = 1,
+  customRateOverride?: number
 ): PricingResult {
   const isHourly = serviceId.includes("trad") || serviceId.includes("hourly");
   const dur = parseDuration(durationInput, isHourly);
   const qty = Math.max(1, quantity || 1);
 
-  // 1. Wedding Highlight (3 to 5 min) @ ₹1,251 / minute (pro-rata exact per second)
+  // 0. Same Day Edit (SDE) — Gandhinagar/Ahmedabad ₹12,000 | Outstation ₹15,000
+  if (serviceId === "in_sde_local" || serviceId === "in_sde_outstation") {
+    const defaultSde = serviceId === "in_sde_outstation" ? 15000 : 12000;
+    const totalAmount =
+      customRateOverride && customRateOverride > 0 ? customRateOverride : defaultSde;
+    const advanceAmount = Math.round(totalAmount / 2);
+    const finalAmount = totalAmount - advanceAmount;
+    return {
+      totalAmount,
+      advanceAmount,
+      finalAmount,
+      breakdownText: `Same Day Edit (SDE Exclusive Day) = ₹${totalAmount.toLocaleString("en-IN")}`,
+    };
+  }
+
+  // 1. Wedding Highlight (3 to 5 min) @ dynamic or ₹1,251 / minute (pro-rata exact per second)
   if (serviceId === "in_wedding_highlight" || serviceId.includes("highlight")) {
-    const ratePerMin = 1251;
+    const ratePerMin = customRateOverride && customRateOverride > 0 ? customRateOverride : 1251;
     const ratePerSec = ratePerMin / 60; // 20.85
     const totalSecs = dur.totalSeconds > 0 ? dur.totalSeconds : 4 * 60; // Default 4 min if empty
     const mins = Math.floor(totalSecs / 60);
@@ -128,7 +144,7 @@ export function calculateRsePrice(
 
   // 2. Traditional Wedding Film (Single-Cam) @ ₹1,550 / hour
   if (serviceId === "in_trad_single_cam") {
-    const hourlyRate = 1550;
+    const hourlyRate = customRateOverride && customRateOverride > 0 ? customRateOverride : 1550;
     const totalMinutes = dur.totalMinutes > 0 ? dur.totalMinutes : 60;
 
     let totalAmount = hourlyRate;
@@ -163,7 +179,7 @@ export function calculateRsePrice(
 
   // 3. Traditional Wedding Film (Multi-Cam) @ ₹1,850 / hour
   if (serviceId === "in_trad_multi_cam") {
-    const hourlyRate = 1850;
+    const hourlyRate = customRateOverride && customRateOverride > 0 ? customRateOverride : 1850;
     const totalMinutes = dur.totalMinutes > 0 ? dur.totalMinutes : 60;
 
     let totalAmount = hourlyRate;
@@ -198,7 +214,7 @@ export function calculateRsePrice(
 
   // 4. Wedding Short Film (30 to 40 min) @ Fixed ₹16,500
   if (serviceId === "in_wedding_short_film") {
-    const totalAmount = 16500;
+    const totalAmount = customRateOverride && customRateOverride > 0 ? customRateOverride : 16500;
     const advanceAmount = Math.round(totalAmount / 2);
     const finalAmount = totalAmount - advanceAmount;
     return {
@@ -211,7 +227,8 @@ export function calculateRsePrice(
 
   // 5. Wedding Vertical Reel @ ₹951 / reel
   if (serviceId === "in_wedding_reel") {
-    const totalAmount = qty * 951;
+    const unitRate = customRateOverride && customRateOverride > 0 ? customRateOverride : 951;
+    const totalAmount = qty * unitRate;
     const advanceAmount = Math.round(totalAmount / 2);
     const finalAmount = totalAmount - advanceAmount;
     return {
@@ -224,7 +241,8 @@ export function calculateRsePrice(
 
   // 6. Wedding Insta Cut @ ₹1,851 / cut
   if (serviceId === "in_wedding_insta_cut") {
-    const totalAmount = qty * 1851;
+    const unitRate = customRateOverride && customRateOverride > 0 ? customRateOverride : 1851;
+    const totalAmount = qty * unitRate;
     const advanceAmount = Math.round(totalAmount / 2);
     const finalAmount = totalAmount - advanceAmount;
     return {
@@ -237,14 +255,27 @@ export function calculateRsePrice(
 
   // 7. Wedding Teaser / Trailer @ ₹3,500 base
   if (serviceId === "in_wedding_teaser") {
-    const totalAmount = 3500;
+    const totalAmount = customRateOverride && customRateOverride > 0 ? customRateOverride : 3500;
     const advanceAmount = Math.round(totalAmount / 2);
     const finalAmount = totalAmount - advanceAmount;
     return {
       totalAmount,
       advanceAmount,
       finalAmount,
-      breakdownText: "Wedding Teaser / Trailer બેઝ રેટ = ₹૩,૫૦૦ (રેન્જ: ₹૩,૫૦૦ - ₹૫,૦૦૦)",
+      breakdownText: `Wedding Teaser / Trailer બેઝ રેટ = ₹${totalAmount.toLocaleString("en-IN")}`,
+    };
+  }
+
+  // Custom / Added Service fallback using live Service Master rate
+  if (customRateOverride && customRateOverride > 0) {
+    const totalAmount = Math.round(qty * customRateOverride);
+    const advanceAmount = Math.round(totalAmount / 2);
+    const finalAmount = totalAmount - advanceAmount;
+    return {
+      totalAmount,
+      advanceAmount,
+      finalAmount,
+      breakdownText: `${qty} યુનિટ @ ₹${customRateOverride.toLocaleString("en-IN")} = ₹${totalAmount.toLocaleString("en-IN")}`,
     };
   }
 

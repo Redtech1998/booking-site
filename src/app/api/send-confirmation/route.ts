@@ -148,19 +148,19 @@ Gandhinagar, Gujarat | ${senderEmail}`.trim();
   <div style="max-width:560px; margin:0 auto; background:#fff; border-radius:18px; border:1px solid #E4E1DA; overflow:hidden;">
     <div style="background:#6B2E4C; padding:20px 24px; color:#fff;">
       <div style="font-size:11px; text-transform:uppercase; letter-spacing:1px; color:#FDE68A; font-weight:bold;">RSE | OS Task Assignment</div>
-      <h2 style="margin:4px 0 0; font-size:18px;">નવો પ્રોજેક્ટ સોંપાયો: ${bookingCode}</h2>
+      <h2 style="margin:4px 0 0; font-size:18px;">નવો પ્રોજેક્ટ સોંપાયો: ${escapeHtml(bookingCode)}</h2>
     </div>
     <div style="padding:22px 24px; font-size:13px; line-height:1.6;">
-      <p style="margin:0 0 12px;">નમસ્તે <strong>${editorName}</strong>,</p>
+      <p style="margin:0 0 12px;">નમસ્તે <strong>${escapeHtml(editorName)}</strong>,</p>
       <p style="margin:0 0 16px; color:#4A4A4C;">તમને નીચે મુજબનો નવો પ્રોજેક્ટ અસાઇન કરવામાં આવ્યો છે:</p>
       <table style="width:100%; border-collapse:collapse; background:#FAF9F6; border:1px solid #E4E1DA; border-radius:10px; font-size:13px;">
-        <tr><td style="padding:8px 12px; color:#6E6E73; width:38%;">પ્રોજેક્ટ / કપલ</td><td style="padding:8px 12px; font-weight:bold;">${clientName}</td></tr>
-        <tr><td style="padding:8px 12px; color:#6E6E73;">સ્ટુડિયો</td><td style="padding:8px 12px; font-weight:bold;">${studioName || "Direct"}</td></tr>
-        <tr><td style="padding:8px 12px; color:#6E6E73;">પેકેજ</td><td style="padding:8px 12px; font-weight:bold; color:#6B2E4C;">${packageName || "-"}</td></tr>
-        <tr><td style="padding:8px 12px; color:#6E6E73;">સ્લોટ તારીખ</td><td style="padding:8px 12px; font-family:monospace; font-weight:bold;">${slotDate || "-"}</td></tr>
-        <tr><td style="padding:8px 12px; color:#6E6E73;">ડિલિવરી ટાર્ગેટ</td><td style="padding:8px 12px; font-family:monospace; font-weight:bold; color:#15803D;">${deliveryDate || "-"}</td></tr>
-        ${rawLink ? `<tr><td style="padding:8px 12px; color:#6E6E73;">ફૂટેજ લિંક</td><td style="padding:8px 12px; word-break:break-all;"><a href="${rawLink}">${rawLink}</a></td></tr>` : ""}
-        ${notes ? `<tr><td style="padding:8px 12px; color:#6E6E73;">નોંધ</td><td style="padding:8px 12px;">${notes}</td></tr>` : ""}
+        <tr><td style="padding:8px 12px; color:#6E6E73; width:38%;">પ્રોજેક્ટ / કપલ</td><td style="padding:8px 12px; font-weight:bold;">${escapeHtml(clientName)}</td></tr>
+        <tr><td style="padding:8px 12px; color:#6E6E73;">સ્ટુડિયો</td><td style="padding:8px 12px; font-weight:bold;">${escapeHtml(studioName || "Direct")}</td></tr>
+        <tr><td style="padding:8px 12px; color:#6E6E73;">પેકેજ</td><td style="padding:8px 12px; font-weight:bold; color:#6B2E4C;">${escapeHtml(packageName || "-")}</td></tr>
+        <tr><td style="padding:8px 12px; color:#6E6E73;">સ્લોટ તારીખ</td><td style="padding:8px 12px; font-family:monospace; font-weight:bold;">${escapeHtml(slotDate || "-")}</td></tr>
+        <tr><td style="padding:8px 12px; color:#6E6E73;">ડિલિવરી ટાર્ગેટ</td><td style="padding:8px 12px; font-family:monospace; font-weight:bold; color:#15803D;">${escapeHtml(deliveryDate || "-")}</td></tr>
+        ${rawLink ? `<tr><td style="padding:8px 12px; color:#6E6E73;">ફૂટેજ લિંક</td><td style="padding:8px 12px; word-break:break-all;"><a href="${escapeHtml(rawLink)}">${escapeHtml(rawLink)}</a></td></tr>` : ""}
+        ${notes ? `<tr><td style="padding:8px 12px; color:#6E6E73;">નોંધ</td><td style="padding:8px 12px;">${escapeHtml(notes)}</td></tr>` : ""}
       </table>
     </div>
     <div style="background:#FAF9F6; padding:12px 24px; font-size:11px; color:#8E8E93; border-top:1px solid #E4E1DA;">

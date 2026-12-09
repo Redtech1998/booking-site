@@ -10,6 +10,7 @@ import {
   FOREIGN_SERVICES,
   INDIAN_SERVICES,
   ServiceDefinition,
+  isSameDayEditServiceId,
 } from "@/data/servicesData";
 import { RegionType, DeliveryMethod, Booking } from "@/types";
 import { isLabhPanchamActive } from "@/lib/pricingCalculator";
@@ -281,6 +282,22 @@ export default function BookingPortalPage() {
     selectedServiceIds.includes(s.id)
   );
   const primaryService = selectedServicesList[0] || null;
+  const hasSdeSelected = selectedServicesList.some((s) => isSameDayEditServiceId(s.id));
+  const selectedSlotStatus = selectedDate ? getSlotAvailability(selectedDate) : null;
+  const sdeDateConflict = Boolean(
+    hasSdeSelected && selectedSlotStatus && selectedSlotStatus.occupiedCount > 0
+  );
+
+  const findNextZeroBookingDate = (fromYmd: string): string => {
+    const cursor = new Date(`${fromYmd}T00:00:00`);
+    for (let i = 1; i <= 45; i++) {
+      cursor.setDate(cursor.getDate() + 1);
+      const ymd = `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, "0")}-${String(cursor.getDate()).padStart(2, "0")}`;
+      const st = getSlotAvailability(ymd);
+      if (st.isAvailable && st.occupiedCount === 0) return ymd;
+    }
+    return fromYmd;
+  };
 
   // Combined Editor Days (capacity blocked for studio editors):
   // Sum of editor capacity days required across all selected deliverables
@@ -1535,6 +1552,28 @@ export default function BookingPortalPage() {
                   </div>
                 )}
 
+                    {/* Same Day Edit Exclusive Day Check */}
+                    {sdeDateConflict && (
+                      <div className="bg-[#ef44441a] border border-[#ef44444d] text-[#991b1b] rounded-xl p-3.5 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <strong>Same Day Edit Exclusivity Conflict:</strong>{" "}
+                          <span>
+                            {formatDisplayDate(selectedDate)} already has another booking. Same Day Edit requires an exclusive 100% open studio day.
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextOpen = findNextZeroBookingDate(selectedDate);
+                            setSelectedDate(nextOpen);
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-[#991b1b] text-white font-bold text-[11px] shrink-0 cursor-pointer"
+                        >
+                          Switch to Next Open Day
+                        </button>
+                      </div>
+                    )}
+
                 <div className="pt-2 hidden sm:flex justify-between">
                   <button
                     type="button"
@@ -1545,7 +1584,7 @@ export default function BookingPortalPage() {
                   </button>
                   <button
                     type="button"
-                    disabled={!region || selectedServiceIds.length === 0}
+                    disabled={!region || selectedServiceIds.length === 0 || sdeDateConflict}
                     onClick={() => setCurrentStep(3)}
                     className="px-6 py-2.5 rounded-xl bg-[#6b2e4c] hover:bg-[#a83d5b] text-[#f5e6cc] font-semibold text-xs shadow-md shadow-[#6b2e4c4d] transition-all flex items-center space-x-2 disabled:opacity-40 disabled:cursor-not-allowed"
                   >
@@ -2456,7 +2495,7 @@ export default function BookingPortalPage() {
               type="button"
               disabled={
                 (currentStep === 1 && (!selectedDate || !getSlotAvailability(selectedDate).isAvailable)) ||
-                (currentStep === 2 && (!region || selectedServiceIds.length === 0)) ||
+                (currentStep === 2 && (!region || selectedServiceIds.length === 0 || sdeDateConflict)) ||
                 (currentStep === 3 &&
                   (!studioName.trim() ||
                     !contactPerson.trim() ||

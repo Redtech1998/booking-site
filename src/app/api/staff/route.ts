@@ -11,6 +11,7 @@ import {
   syncAllStaffToMongo,
 } from "@/lib/mongodb";
 import { isAuthorizedStudioRequest, unauthorizedStudioResponse } from "@/lib/studioAuth";
+import { hashPassword, isHashedPassword } from "@/lib/passwordHash";
 
 const DATA_FILE = path.join(process.cwd(), "src/data/staff-live.json");
 const TMP_FILE = "/tmp/rse_staff_live.json";
@@ -116,14 +117,17 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Preserve existing password when admin edits profile/permissions without typing a new password
+    // Preserve existing hashed password when admin edits profile/permissions without typing a new password
     const current = loadStoredStaff();
     const existingLocal = current.find((s) => s.id === rawMember.id);
     const existingMongoList = isMongoConfigured() ? await fetchStaffFromMongo() : null;
     const existingMongo = existingMongoList?.find((s) => s.id === rawMember.id);
+    const trimmedNew = rawMember.password?.trim() || "";
     const preservedPassword =
-      rawMember.password && rawMember.password.trim().length > 0
-        ? rawMember.password.trim()
+      trimmedNew.length > 0
+        ? isHashedPassword(trimmedNew)
+          ? trimmedNew
+          : hashPassword(trimmedNew)
         : existingMongo?.password || existingLocal?.password || "";
 
     const member: StaffMember = {
