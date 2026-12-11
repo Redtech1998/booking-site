@@ -1155,6 +1155,17 @@ export default function BookingPortalPage() {
 
                       const avail = getSlotAvailability(dateStr);
                       const isSunday = dayOfWeek === 0;
+                      const remainingSlots = Math.max(0, avail.maxSlots - avail.occupiedCount);
+                      const isLastSlot = avail.isAvailable && remainingSlots === 1;
+                      const unavailableLabel = isSunday
+                        ? "Closed"
+                        : avail.reason?.includes("Current Week")
+                        ? "This Week"
+                        : avail.reason?.includes("Holiday")
+                        ? "Holiday"
+                        : avail.reason?.includes("Same Day Edit")
+                        ? "SDE Booked"
+                        : "Booked";
 
                       return (
                         <button
@@ -1214,22 +1225,37 @@ export default function BookingPortalPage() {
                           <div className="text-[10px] truncate w-full">
                             {isSelected ? (
                               <span className="font-bold text-white flex items-center justify-center sm:justify-start space-x-0.5 text-[9px] sm:text-[10px]">
-                                <Check className="h-2.5 w-2.5" />
-                                <span className="hidden sm:inline">Selected</span>
+                                <Check className="h-2.5 w-2.5 shrink-0" />
+                                <span className="hidden sm:inline">Selected ({remainingSlots}/{avail.maxSlots})</span>
+                                <span className="sm:hidden">{remainingSlots}/{avail.maxSlots}</span>
                               </span>
                             ) : isPast ? (
-                              <span className="text-[8px] sm:text-[9px] text-[#bbb] text-center sm:text-left block">
+                              <span className="text-[8px] sm:text-[9px] text-[#525252] text-center sm:text-left block">
                                 Past
                               </span>
                             ) : !avail.isAvailable ? (
-                              <span className="text-[8px] sm:text-[9px] text-[#999] text-center sm:text-left truncate block">
-                                {isSunday ? "Closed" : avail.reason?.includes("Current Week") ? "This Week" : "Booked"}
+                              <span className="text-[8px] sm:text-[9px] text-[#525252] font-medium text-center sm:text-left truncate block">
+                                {unavailableLabel}
                               </span>
                             ) : (
-                              <span className="text-[8px] sm:text-[9px] font-semibold text-[#16a34a] flex items-center justify-center sm:justify-start space-x-1">
-                                <span className="h-1.5 w-1.5 rounded-full bg-[#16a34a] shrink-0"></span>
-                                <span className="hidden sm:inline">Available</span>
-                                <span className="sm:hidden">Open</span>
+                              <span
+                                className={`text-[8px] sm:text-[9px] font-semibold flex items-center justify-center sm:justify-start space-x-1 ${
+                                  isLastSlot ? "text-amber-800" : "text-[#166534]"
+                                }`}
+                              >
+                                <span
+                                  className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                                    isLastSlot ? "bg-amber-600" : "bg-[#166534]"
+                                  }`}
+                                ></span>
+                                <span className="hidden sm:inline">
+                                  {isLastSlot
+                                    ? "1 Left!"
+                                    : `${remainingSlots}/${avail.maxSlots} Left`}
+                                </span>
+                                <span className="sm:hidden">
+                                  {isLastSlot ? "1 Left" : `${remainingSlots}/${avail.maxSlots}`}
+                                </span>
                               </span>
                             )}
                           </div>
@@ -1327,7 +1353,17 @@ export default function BookingPortalPage() {
                           day: "numeric",
                         })}
                       </strong>
-                      {!getSlotAvailability(selectedDate).isAvailable && (
+                      {getSlotAvailability(selectedDate).isAvailable ? (
+                        <p className="text-[11px] font-semibold text-[#166534] mt-0.5">
+                          {(() => {
+                            const st = getSlotAvailability(selectedDate);
+                            const rem = Math.max(0, st.maxSlots - st.occupiedCount);
+                            return rem === 1
+                              ? `1 of ${st.maxSlots} Studio Slots Available — Last Slot!`
+                              : `${rem} of ${st.maxSlots} Studio Slots Available`;
+                          })()}
+                        </p>
+                      ) : (
                         <p className="text-[11px] font-medium text-amber-800 mt-0.5">
                           ⚠️ {getSlotAvailability(selectedDate).reason}
                         </p>

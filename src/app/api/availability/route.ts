@@ -105,11 +105,16 @@ export async function GET() {
       if (isNaN(start.getTime())) continue;
 
       const durationDays = Math.max(1, Math.ceil((b.editorDays || 1) + (b.delayDays || 0)));
-      for (let i = 0; i < durationDays; i++) {
+      let blockedDays = 0;
+      let offset = 0;
+      while (blockedDays < durationDays && offset < 30) {
         const cursor = new Date(start);
-        cursor.setDate(start.getDate() + i);
+        cursor.setDate(start.getDate() + offset);
+        offset += 1;
+        if (cursor.getDay() === 0) continue; // Studio closed on Sundays
         const ymd = formatYmd(cursor);
         occupiedByDate[ymd] = (occupiedByDate[ymd] || 0) + 1;
+        blockedDays += 1;
       }
     }
 
