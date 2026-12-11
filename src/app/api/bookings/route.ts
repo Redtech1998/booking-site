@@ -1,335 +1,453 @@
-import { NextRequest, NextResponse } from "next/server";
-import { SEED_BOOKINGS } from "@/data/seed";
-import { Booking } from "@/types";
-import { generateBookingCode } from "@/lib/bookingCode";
-import { STUDIO_CONFIG, isSameDayEditBooking } from "@/data/servicesData";
-import { isAuthorizedStudioRequest } from "@/lib/studioAuth";
+import crypto from "crypto";
 import fs from "fs";
 import path from "path";
+import { NextRequest, NextResponse } from "next/server";
+import { Booking, StaffPermissions } from "@/types";
+import { generateBookingCode } from "@/lib/bookingCode";
+import { STUDIO_CONFIG, isSameDayEditBooking, DEFAULT_HOLIDAYS } from "@/data/servicesData";
+import { getStudioCorsHeaders, sanitizeHttpUrl } from "@/lib/studioAuth";
+import {
+  checkRateLimit,
+  getClientIp,
+  requireStudioPermission,
+  resolveStudioActor,
+} from "@/lib/studioServerAuth";
+import { validateBookingSlotRange } from "@/lib/slotCapacity";
+import { mergeAnnualFestivals } from "@/lib/annualFestivals";
 import {
   isMongoConfigured,
   fetchBookingsFromMongo,
   saveBookingToMongo,
   deleteBookingFromMongo,
-  syncLocalBookingsToMongo,
   fetchClientsFromMongo,
   saveClientToMongo,
   saveActivityToMongo,
+  fetchStudioSettingsFromMongo,
 } from "@/lib/mongodb";
 import { reconcileClientsFromBookings } from "@/lib/clientSync";
 
 const DATA_FILE = path.join(process.cwd(), "src/data/bookings-live.json");
 const TMP_FILE = "/tmp/rse_bookings_live.json";
+const REMOTE_BOOKINGS_URL = "https://book.rsegnr.in/api/bookings";
 
 function loadStoredBookings(): Booking[] {
-  try {
-    if (fs.existsSync(DATA_FILE)) {
-      const data = fs.readFileSync(DATA_FILE, "utf-8");
-      const parsed = JSON.parse(data);
-      if (Array.isArray(parsed)) {
-        return parsed;
+  for (const file of [DATA_FILE, TMP_FILE]) {
+    try {
+      if (fs.existsSync(file)) {
+        const parsed = JSON.parse(fs.readFileSync(file, "utf-8"));
+        if (Array.isArray(parsed)) return parsed;
       }
-    }
-  } catch (_) {}
-
-  try {
-    if (fs.existsSync(TMP_FILE)) {
-      const data = fs.readFileSync(TMP_FILE, "utf-8");
-      const parsed = JSON.parse(data);
-      if (Array.isArray(parsed)) {
-        return parsed;
-      }
-    }
-  } catch (_) {}
-
-  saveBookings([]);
+    } catch (_) {}
+  }
   return [];
 }
 
 function saveBookings(bookings: Booking[]) {
-  try {
-    fs.writeFileSync(DATA_FILE, JSON.stringify(bookings, null, 2), "utf-8");
-  } catch (_) {}
-
-  try {
-    fs.writeFileSync(TMP_FILE, JSON.stringify(bookings, null, 2), "utf-8");
-  } catch (_) {}
+  for (const file of [DATA_FILE, TMP_FILE]) {
+    try {
+      fs.writeFileSync(file, JSON.stringify(bookings, null, 2), "utf-8");
+    } catch (_) {}
+  }
 }
 
-const CORS_HEADERS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization",
-  "Cache-Control": "no-store, no-cache, must-revalidate",
-};
+function maskBookingsForActor(
+  bookings: Booking[],
+  staffId: string,
+  perms: StaffPermissions,
+  isSuperAdmin: boolean
+): Booking[] {
+  const canViewAll = isSuperAdmin || perms.canViewAllBookings;
+  const canSeeMoney = isSuperAdmin || perms.canViewPricingAndInvoices;
+  const canSeeContacts = isSuperAdmin || perms.canViewClientContacts;
 
-const REMOTE_BOOKINGS_URL = "https://book.rsegnr.in/api/bookings";
+  const visible = canViewAll ? bookings : bookings.filter((b) => b.assignedTo === staffId);
 
-export async function OPTIONS() {
-  return new NextResponse(null, {
-    status: 200,
-    headers: CORS_HEADERS,
+  return visible.map((b) => {
+    const out = { ...b };
+    if (!canSeeMoney) {
+      out.pricing = {
+        totalAmount: 0,
+        advanceAmount: 0,
+        finalAmount: 0,
+        advancePaid: Boolean(b.pricing?.advancePaid),
+        finalPaid: Boolean(b.pricing?.finalPaid),
+        currency: b.pricing?.currency || "INR",
+      };
+    }
+    if (!canSeeContacts) {
+      out.phone = "";
+      out.email = "";
+      out.whatsappGroupUrl = "";
+    }
+    return out;
   });
 }
 
-// GET /api/bookings -> returns all synchronized bookings (Studio OS / authorized sync only)
+function sanitizePublicBookingInput(body: any) {
+  const cleanCurrency =
+    body?.pricing?.currency === "USD" ||
+    body?.pricing?.currency === "GBP" ||
+    body?.pricing?.currency === "EUR"
+      ? body.pricing.currency
+      : body?.region === "foreign"
+      ? "USD"
+      : "INR";
+
+  const totalAmount = Math.max(0, Math.round(Number(body?.pricing?.totalAmount) || 0));
+  const advanceAmount = Math.max(0, Math.round(Number(body?.pricing?.advanceAmount) || Math.round(totalAmount / 2)));
+  const finalAmount = Math.max(0, totalAmount - advanceAmount);
+
+  return {
+    region: body?.region === "foreign" ? ("foreign" as const) : ("indian" as const),
+    customerType: body?.customerType === "new" ? ("new" as const) : ("existing" as const),
+    coupleNames: String(body?.coupleNames || "").trim().slice(0, 140),
+    studioOrClient: String(body?.studioOrClient || "").trim().slice(0, 140),
+    contactPerson: body?.contactPerson ? String(body.contactPerson).trim().slice(0, 120) : undefined,
+    phone: String(body?.phone || "").trim().slice(0, 32),
+    email: String(body?.email || "").trim().slice(0, 120),
+    country: body?.country ? String(body.country).trim().slice(0, 80) : undefined,
+    city: body?.city ? String(body.city).trim().slice(0, 80) : undefined,
+    clientLanguage:
+      body?.clientLanguage === "gu" || body?.clientLanguage === "en"
+        ? (body.clientLanguage as "gu" | "en")
+        : undefined,
+    eventDate: String(body?.eventDate || body?.slotDate || "").trim().slice(0, 10),
+    slotDate: String(body?.slotDate || "").trim().slice(0, 10),
+    deliveryDate: String(body?.deliveryDate || body?.slotDate || "").trim().slice(0, 10),
+    serviceId: String(body?.serviceId || "manual_custom").slice(0, 80),
+    packageType: String(body?.packageType || "").trim().slice(0, 300),
+    serviceIds: Array.isArray(body?.serviceIds)
+      ? body.serviceIds.map((x: unknown) => String(x).slice(0, 80)).slice(0, 20)
+      : undefined,
+    packagesList: Array.isArray(body?.packagesList)
+      ? body.packagesList.map((x: unknown) => String(x).slice(0, 160)).slice(0, 20)
+      : undefined,
+    editorDays: Math.max(0.5, Math.min(45, Number(body?.editorDays) || 1)),
+    clientDays: Math.max(0, Math.min(60, Number(body?.clientDays) ?? 5)),
+    deliveryMethod: body?.deliveryMethod === "courier" ? ("courier" as const) : ("online" as const),
+    courierName: body?.courierName ? String(body.courierName).trim().slice(0, 80) : undefined,
+    docketNumber: body?.docketNumber ? String(body.docketNumber).trim().slice(0, 80) : undefined,
+    onlineDriveLink: sanitizeHttpUrl(body?.onlineDriveLink),
+    rseDriveRequested: Boolean(body?.rseDriveRequested),
+    rawLink: sanitizeHttpUrl(body?.rawLink) || "https://drive.google.com/sample",
+    footageSizeGB: typeof body?.footageSizeGB === "number" ? Math.max(0, body.footageSizeGB) : undefined,
+    cameraProfile: body?.cameraProfile ? String(body.cameraProfile).trim().slice(0, 100) : undefined,
+    songPreference: body?.songPreference ? String(body.songPreference).trim().slice(0, 200) : undefined,
+    notes: String(body?.notes || "").trim().slice(0, 1000),
+    ndaAccepted: Boolean(body?.ndaAccepted),
+    ndaAcceptedAt: body?.ndaAccepted ? new Date().toISOString() : undefined,
+    offerType: body?.offerType === "labh_pancham_2026" ? ("labh_pancham_2026" as const) : undefined,
+    discountPercent: typeof body?.discountPercent === "number" ? Math.max(0, Math.min(50, body.discountPercent)) : undefined,
+    pricing: {
+      totalAmount,
+      advanceAmount,
+      finalAmount,
+      advancePaid: false,
+      finalPaid: false,
+      currency: cleanCurrency,
+    },
+  };
+}
+
+export async function OPTIONS(req: NextRequest) {
+  return new NextResponse(null, {
+    status: 200,
+    headers: getStudioCorsHeaders(req, "GET, POST, PUT, PATCH, DELETE, OPTIONS", "Content-Type, Authorization, x-rse-studio-sync"),
+  });
+}
+
+// GET /api/bookings -> Studio OS authenticated & RBAC-filtered bookings
 export async function GET(req: NextRequest) {
-  const syncHeader = req.headers.get("x-rse-studio-sync") === "rse_studio_keyur";
-  if (!isAuthorizedStudioRequest(req) && !syncHeader) {
-    return NextResponse.json(
-      { success: false, error: "Access denied. Use /api/availability for public slot checks." },
-      { status: 403, headers: CORS_HEADERS }
-    );
-  }
+  const cors = getStudioCorsHeaders(req, "GET, POST, PUT, PATCH, DELETE, OPTIONS", "Content-Type, Authorization, x-rse-studio-sync");
+  const auth = await requireStudioPermission(req, undefined, cors);
+  if (!auth.ok) return auth.response;
+  const { actor } = auth;
 
-  const host = req.headers.get("host") || "";
-  const isLocalServer = !host.includes("book.rsegnr.in");
-
-  // 1. If local server, ALWAYS poll remote book.rsegnr.in to pull newly submitted client forms
+  const syncBridgeEnabled = process.env.ENABLE_REMOTE_BRIDGE === "true" && Boolean(process.env.STUDIO_SYNC_SECRET);
   let remoteBookings: Booking[] = [];
-  if (isLocalServer) {
+  if (syncBridgeEnabled) {
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 6000);
+      const timeoutId = setTimeout(() => controller.abort(), 5000);
       const res = await fetch(REMOTE_BOOKINGS_URL, {
         signal: controller.signal,
         cache: "no-store",
-        headers: { "x-rse-studio-sync": "rse_studio_keyur" },
+        headers: { "x-rse-studio-sync": process.env.STUDIO_SYNC_SECRET || "" },
       });
       clearTimeout(timeoutId);
-
       if (res.ok) {
         const data = await res.json();
-        if (data?.bookings && Array.isArray(data.bookings) && data.bookings.length > 0) {
-          remoteBookings = data.bookings;
-        }
+        if (Array.isArray(data?.bookings)) remoteBookings = data.bookings;
       }
-    } catch (_) {
-      // Offline fallback: continue with cloud / local data
-    }
+    } catch (_) {}
   }
 
-  // 2. Try MongoDB Atlas if configured
   if (isMongoConfigured()) {
     try {
-      let mongoBookings = (await fetchBookingsFromMongo()) || [];
+      let mongoBookings = await fetchBookingsFromMongo();
+      if (mongoBookings !== null) {
+        if (remoteBookings.length > 0) {
+          const mongoMap = new Map<string, Booking>();
+          for (const b of mongoBookings) if (b.id) mongoMap.set(b.id, b);
 
-      // Auto-ingest any new bookings discovered on remote live website into MongoDB Atlas
-      if (remoteBookings.length > 0) {
-        const mongoMap = new Map<string, Booking>();
-        for (const b of mongoBookings) {
-          if (b.id) mongoMap.set(b.id, b);
-        }
-
-        let hasNew = false;
-        for (const rb of remoteBookings) {
-          if (rb.id && !mongoMap.has(rb.id)) {
-            // Ensure format RSE/<MONTH>/<SEQ> and uniqueness
-            const existingCodes = new Set(Array.from(mongoMap.values()).map((x) => (x.code || "").toUpperCase()));
-            const isInvalidFormat = !rb.code || !/^RSE\/[A-Z]{3}\/\d{3}$/.test(rb.code);
-            if (isInvalidFormat || existingCodes.has(rb.code.toUpperCase())) {
-              rb.code = generateBookingCode(rb.slotDate || rb.eventDate, Array.from(mongoMap.values()));
+          let hasNew = false;
+          for (const rb of remoteBookings) {
+            if (rb.id && !mongoMap.has(rb.id)) {
+              const existingCodes = new Set(Array.from(mongoMap.values()).map((x) => (x.code || "").toUpperCase()));
+              if (!rb.code || !/^RSE\/[A-Z]{3}\/\d{3}$/.test(rb.code) || existingCodes.has(rb.code.toUpperCase())) {
+                rb.code = generateBookingCode(rb.slotDate || rb.eventDate, Array.from(mongoMap.values()));
+              }
+              mongoMap.set(rb.id, rb);
+              await saveBookingToMongo(rb);
+              hasNew = true;
             }
-
-            mongoMap.set(rb.id, rb);
-            await saveBookingToMongo(rb);
-            hasNew = true;
+          }
+          if (hasNew) {
+            mongoBookings = Array.from(mongoMap.values()).sort(
+              (a, b) => new Date(a.slotDate || 0).getTime() - new Date(b.slotDate || 0).getTime()
+            );
           }
         }
 
-        if (hasNew) {
-          mongoBookings = Array.from(mongoMap.values()).sort(
-            (a, b) => new Date(a.slotDate || 0).getTime() - new Date(b.slotDate || 0).getTime()
-          );
-        }
-      }
-
-      if (mongoBookings.length > 0) {
-        saveBookings(mongoBookings); // Local backup
+        saveBookings(mongoBookings);
+        const filtered = maskBookingsForActor(mongoBookings, actor.staffId, actor.perms, actor.isSuperAdmin);
         return NextResponse.json(
-          {
-            success: true,
-            count: mongoBookings.length,
-            bookings: mongoBookings,
-            source: "mongodb_atlas",
-          },
-          { headers: CORS_HEADERS }
-        );
-      } else if (mongoBookings.length === 0) {
-        const local = loadStoredBookings();
-        await syncLocalBookingsToMongo(local);
-        return NextResponse.json(
-          {
-            success: true,
-            count: local.length,
-            bookings: local,
-            source: "mongodb_atlas_seeded",
-          },
-          { headers: CORS_HEADERS }
+          { success: true, count: filtered.length, bookings: filtered, source: "mongodb_atlas" },
+          { headers: cors }
         );
       }
-    } catch (_) {
-      // Fallback to local file
-    }
+    } catch (_) {}
   }
 
-  // 3. Fallback: Local file + 2-Way Live Sync with book.rsegnr.in
-  let current = loadStoredBookings();
-  if (remoteBookings.length > 0) {
-    const map = new Map<string, Booking>();
-    for (const b of remoteBookings) {
-      if (b.id) map.set(b.id, b);
-    }
-    for (const b of current) {
-      if (b.id) {
-        const remoteMatch = map.get(b.id);
-        map.set(b.id, remoteMatch ? { ...remoteMatch, ...b } : b);
-      }
-    }
-    current = Array.from(map.values()).sort(
-      (a, b) => new Date(a.slotDate || 0).getTime() - new Date(b.slotDate || 0).getTime()
-    );
-    saveBookings(current);
-  }
-
+  const current = loadStoredBookings();
+  const filtered = maskBookingsForActor(current, actor.staffId, actor.perms, actor.isSuperAdmin);
   return NextResponse.json(
-    { success: true, count: current.length, bookings: current, source: "live_synced" },
-    { headers: CORS_HEADERS }
+    { success: true, count: filtered.length, bookings: filtered, source: "local_synced" },
+    { headers: cors }
   );
 }
 
-// POST /api/bookings -> creates or syncs a new booking
+// POST /api/bookings -> Creates public website booking OR creates/updates Studio OS booking
 export async function POST(req: NextRequest) {
+  const cors = getStudioCorsHeaders(req, "GET, POST, PUT, PATCH, DELETE, OPTIONS", "Content-Type, Authorization, x-rse-studio-sync");
   try {
     const body = await req.json();
-    let current = loadStoredBookings();
+    const actor = await resolveStudioActor(req);
 
-    // Merge with MongoDB Atlas so cold serverless instances see all existing codes
+    let current: Booking[] = [];
     if (isMongoConfigured()) {
-      try {
-        const mongoBookings = await fetchBookingsFromMongo();
-        if (mongoBookings && mongoBookings.length > 0) {
-          const map = new Map<string, Booking>();
-          for (const b of mongoBookings) {
-            if (b.id) map.set(b.id, b);
-          }
-          for (const b of current) {
-            if (b.id && !map.has(b.id)) map.set(b.id, b);
-          }
-          current = Array.from(map.values());
-        }
-      } catch (_) {}
+      const mb = await fetchBookingsFromMongo().catch(() => null);
+      current = Array.isArray(mb) ? mb : loadStoredBookings();
+    } else {
+      current = loadStoredBookings();
     }
 
-    // Only match existing by unique id
-    const exists = current.find((b) => body.id && b.id === body.id);
-
+    const exists = body?.id ? current.find((b) => b.id === body.id) : undefined;
     let finalBooking: Booking;
     let updatedList = [...current];
 
     if (exists) {
-      if (!isAuthorizedStudioRequest(req)) {
+      if (!actor) {
         return NextResponse.json(
           { success: false, error: "Unauthorized booking update." },
-          { status: 403, headers: CORS_HEADERS }
-        );
-      }
-      finalBooking = { ...exists, ...body };
-      updatedList = updatedList.map((b) =>
-        b.id === exists.id ? finalBooking : b
-      );
-    } else {
-      // Basic payload validation for new bookings
-      if (!body.studioOrClient || !body.phone || !body.slotDate) {
-        return NextResponse.json(
-          { success: false, error: "Missing required booking fields (studio, phone, or slotDate)." },
-          { status: 400, headers: CORS_HEADERS }
+          { status: 403, headers: cors }
         );
       }
 
-      // Server-side slot capacity validation for public website bookings
-      if (body.source === "website") {
-        const targetStart = new Date(`${body.slotDate}T00:00:00`);
-        if (isNaN(targetStart.getTime()) || targetStart.getDay() === 0) {
+      const canFullEdit = actor.isSuperAdmin || actor.perms.canEditBooking;
+      const isAssignedEditor = exists.assignedTo === actor.staffId;
+
+      if (!canFullEdit && !isAssignedEditor) {
+        return NextResponse.json(
+          { success: false, error: "Permission denied to modify this booking." },
+          { status: 403, headers: cors }
+        );
+      }
+
+      if (!canFullEdit && isAssignedEditor) {
+        // Editor may only update workflow progress on their own assigned booking
+        const patch: Partial<Booking> = {};
+        if (body.status !== undefined) patch.status = body.status;
+        if (Array.isArray(body.sopSteps)) patch.sopSteps = body.sopSteps;
+        if (body.sopTemplateKey !== undefined) patch.sopTemplateKey = body.sopTemplateKey;
+        if (body.frameIoLink !== undefined) {
+          patch.frameIoLink = sanitizeHttpUrl(body.frameIoLink) || "";
+          if (patch.frameIoLink && !exists.previewSentAt) {
+            const now = new Date();
+            patch.previewSentAt = now.toISOString();
+            const due = new Date(now);
+            due.setDate(due.getDate() + STUDIO_CONFIG.FRAME_IO_EXPIRY_DAYS);
+            patch.correctionDueAt = due.toISOString();
+          }
+        }
+        if (body.revisionRound !== undefined) patch.revisionRound = body.revisionRound;
+        if (body.revisionNotes !== undefined) patch.revisionNotes = body.revisionNotes;
+        if (Array.isArray(body.correctionsLog)) patch.correctionsLog = body.correctionsLog;
+        if (Array.isArray(body.reminderHistory)) patch.reminderHistory = body.reminderHistory;
+        if (body.footageSkippedAt !== undefined) patch.footageSkippedAt = body.footageSkippedAt;
+        if (body.footageSkippedCount !== undefined) patch.footageSkippedCount = body.footageSkippedCount;
+        finalBooking = { ...exists, ...patch };
+      } else {
+        const sanitizedBody = { ...body };
+        delete sanitizedBody.forceSdeOverride;
+        if (sanitizedBody.frameIoLink !== undefined) {
+          sanitizedBody.frameIoLink = sanitizeHttpUrl(sanitizedBody.frameIoLink) || "";
+          if (sanitizedBody.frameIoLink && !exists.previewSentAt && !sanitizedBody.previewSentAt) {
+            const now = new Date();
+            sanitizedBody.previewSentAt = now.toISOString();
+            const due = new Date(now);
+            due.setDate(due.getDate() + STUDIO_CONFIG.FRAME_IO_EXPIRY_DAYS);
+            sanitizedBody.correctionDueAt = due.toISOString();
+          }
+        }
+        if (sanitizedBody.whatsappGroupUrl !== undefined) {
+          sanitizedBody.whatsappGroupUrl = sanitizeHttpUrl(sanitizedBody.whatsappGroupUrl) || "";
+        }
+        if (sanitizedBody.rawLink !== undefined) {
+          sanitizedBody.rawLink = sanitizeHttpUrl(sanitizedBody.rawLink) || exists.rawLink;
+        }
+        finalBooking = { ...exists, ...sanitizedBody };
+      }
+
+      // Auto-advance: 50% advance verified -> Waiting for Raw Footage (unless already further along)
+      if (finalBooking.pricing?.advancePaid && finalBooking.status === "new_deposit_pending") {
+        finalBooking.status = "awaiting_footage";
+      }
+
+      updatedList = updatedList.map((b) => (b.id === exists.id ? finalBooking : b));
+    } else {
+      // Create new booking
+      const isPublicWebsite = !actor || body?.source === "website";
+      if (!actor && body?.source && body.source !== "website") {
+        return NextResponse.json(
+          { success: false, error: "Manual studio bookings require authentication." },
+          { status: 401, headers: cors }
+        );
+      }
+
+      if (!actor) {
+        if (body?.website_url && String(body.website_url).trim().length > 0) {
           return NextResponse.json(
-            { success: false, error: "Selected slot date is invalid or studio is closed on Sunday." },
-            { status: 400, headers: CORS_HEADERS }
+            { success: false, error: "Invalid submission." },
+            { status: 400, headers: cors }
           );
         }
-
-        let occupiedOnDate = 0;
-        let hasSdeConflict = false;
-        const incomingIsSde = isSameDayEditBooking(body);
-        for (const b of current) {
-          if (
-            !b.slotDate ||
-            b.status === "delivered_done" ||
-            b.status === "preview_sent" ||
-            b.status === "in_client_review"
-          ) {
-            continue;
-          }
-          if (isSameDayEditBooking(b) && b.slotDate === body.slotDate) {
-            hasSdeConflict = true;
-            occupiedOnDate = STUDIO_CONFIG.DAILY_MAX_SLOTS;
-            break;
-          }
-          const bStart = new Date(`${b.slotDate}T00:00:00`);
-          const dur = Math.max(1, Math.ceil((b.editorDays || 1) + (b.delayDays || 0)));
-          const bEnd = new Date(bStart);
-          bEnd.setDate(bStart.getDate() + dur - 1);
-          if (targetStart >= bStart && targetStart <= bEnd) {
-            occupiedOnDate += 1;
-          }
+        const ip = getClientIp(req);
+        const rate = checkRateLimit("public_booking", ip, 15, 10 * 60 * 1000);
+        if (!rate.allowed) {
+          return NextResponse.json(
+            { success: false, error: "Too many booking requests. Please wait a few minutes." },
+            { status: 429, headers: { ...cors, "Retry-After": String(rate.retryAfterSec) } }
+          );
         }
+      } else if (body?.source !== "website" && !actor.isSuperAdmin && !actor.perms.canCreateBooking) {
+        return NextResponse.json(
+          { success: false, error: "Permission denied to create studio bookings." },
+          { status: 403, headers: cors }
+        );
+      }
 
-        if (hasSdeConflict || (incomingIsSde && occupiedOnDate > 0) || occupiedOnDate >= STUDIO_CONFIG.DAILY_MAX_SLOTS) {
+      if (!body?.studioOrClient || !body?.phone || !body?.slotDate) {
+        return NextResponse.json(
+          { success: false, error: "Missing required booking fields (studio, phone, or slotDate)." },
+          { status: 400, headers: cors }
+        );
+      }
+
+      const mongoSettings = isMongoConfigured()
+        ? await fetchStudioSettingsFromMongo().catch(() => null)
+        : null;
+      const holidays = mergeAnnualFestivals(mongoSettings?.holidays || DEFAULT_HOLIDAYS);
+
+      const incomingIsSde = isSameDayEditBooking(body);
+      const allowAdminOverride =
+        Boolean(actor && (actor.isSuperAdmin || (actor.perms.canCreateBooking && actor.perms.canEditBooking))) &&
+        Boolean(body?.forceSdeOverride);
+
+      if (!allowAdminOverride) {
+        const rangeCheck = validateBookingSlotRange({
+          slotDate: String(body.slotDate).trim(),
+          editorDays: incomingIsSde ? 1 : Number(body.editorDays) || 1,
+          isSdeRequest: incomingIsSde,
+          bookings: current,
+          holidays,
+        });
+        if (!rangeCheck.available) {
           return NextResponse.json(
             {
               success: false,
-              error: hasSdeConflict || (incomingIsSde && occupiedOnDate > 0)
-                ? `Selected date (${body.slotDate}) has an exclusive Same Day Edit conflict. Please choose another date.`
-                : `Selected slot (${body.slotDate}) just reached full studio capacity. Please choose the next available date.`,
+              error: rangeCheck.reason,
+              conflictType: rangeCheck.conflictType,
+              conflictingBookings: rangeCheck.conflictingBookings,
             },
-            { status: 409, headers: CORS_HEADERS }
+            { status: 409, headers: cors }
           );
         }
       }
 
-      // For a new booking, ensure code is uniquely generated in RSE/<MONTH>/<SEQ> format
-      let assignedCode = body.code;
+      // Unique RSE/<MONTH>/<SEQ> code generation
+      let assignedCode = typeof body.code === "string" ? body.code.trim() : "";
       const isCodeTaken =
         !assignedCode ||
-        current.some((b) => b.code.toUpperCase() === String(assignedCode).toUpperCase());
+        current.some((b) => (b.code || "").toUpperCase() === assignedCode.toUpperCase());
       const isInvalidFormat = !assignedCode || !/^RSE\/[A-Z]{3}\/\d{3}$/.test(assignedCode);
-
       if (isCodeTaken || isInvalidFormat) {
         assignedCode = generateBookingCode(body.slotDate || body.eventDate, current);
       }
 
-      finalBooking = {
-        ...body,
-        id: body.id || `b_${Date.now()}`,
-        code: assignedCode,
-        createdAt: body.createdAt || new Date().toISOString(),
-      };
+      const uniqueId =
+        typeof body.id === "string" && body.id.trim() && !current.some((b) => b.id === body.id)
+          ? body.id.trim()
+          : `b_${crypto.randomUUID().slice(0, 12)}`;
+
+      if (isPublicWebsite && !actor) {
+        const clean = sanitizePublicBookingInput(body);
+        finalBooking = {
+          ...clean,
+          id: uniqueId,
+          code: assignedCode,
+          source: "website",
+          status: "new_deposit_pending",
+          createdAt: new Date().toISOString(),
+        };
+      } else {
+        const safePayload = { ...body };
+        delete safePayload.forceSdeOverride;
+        const advPaid = Boolean(safePayload?.pricing?.advancePaid);
+        const initialStatus =
+          advPaid && (!safePayload.status || safePayload.status === "new_deposit_pending")
+            ? "awaiting_footage"
+            : safePayload.status || (advPaid ? "awaiting_footage" : "new_deposit_pending");
+
+        finalBooking = {
+          ...safePayload,
+          rawLink: sanitizeHttpUrl(safePayload.rawLink) || "https://drive.google.com/sample",
+          onlineDriveLink: sanitizeHttpUrl(safePayload.onlineDriveLink),
+          whatsappGroupUrl: sanitizeHttpUrl(safePayload.whatsappGroupUrl),
+          frameIoLink: sanitizeHttpUrl(safePayload.frameIoLink),
+          id: uniqueId,
+          code: assignedCode,
+          status: initialStatus,
+          createdAt: safePayload.createdAt || new Date().toISOString(),
+        };
+      }
+
       updatedList = [finalBooking, ...updatedList];
     }
 
     saveBookings(updatedList);
 
-    // Save to MongoDB (await to guarantee persistence before serverless freeze) & reconcile clients
     if (isMongoConfigured()) {
       await saveBookingToMongo(finalBooking);
       if (!exists) {
         await saveActivityToMongo({
-          id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          id: `act_${crypto.randomUUID().slice(0, 10)}`,
           type: "booking_created",
           bookingId: finalBooking.id,
           bookingCode: finalBooking.code,
           clientName: finalBooking.coupleNames,
           studioName: finalBooking.studioOrClient,
-          actorName: body.source === "website" ? "Website (book.rsegnr.in)" : "RSE Studio OS",
+          actorName: actor ? actor.staff.name : "Website (book.rsegnr.in)",
           title: `નવું બુકિંગ આવ્યું (${finalBooking.code})`,
           detail: `${finalBooking.coupleNames} · ${finalBooking.packageType || ""} · સ્લોટ: ${finalBooking.slotDate}`,
           createdAt: new Date().toISOString(),
@@ -337,20 +455,18 @@ export async function POST(req: NextRequest) {
       }
       try {
         const existingClients = await fetchClientsFromMongo();
-        const reconciled = reconcileClientsFromBookings(
-          updatedList,
-          existingClients || []
-        );
+        const reconciled = reconcileClientsFromBookings(updatedList, existingClients || []);
         await Promise.allSettled(reconciled.map((c) => saveClientToMongo(c)));
       } catch (_) {}
     }
 
-    // Forward to remote live website if local
-    const host = req.headers.get("host") || "";
-    if (!host.includes("book.rsegnr.in")) {
+    if (process.env.ENABLE_REMOTE_BRIDGE === "true" && process.env.STUDIO_SYNC_SECRET) {
       fetch(REMOTE_BOOKINGS_URL, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "x-rse-studio-sync": process.env.STUDIO_SYNC_SECRET,
+        },
         body: JSON.stringify(finalBooking),
       }).catch(() => {});
     }
@@ -362,59 +478,54 @@ export async function POST(req: NextRequest) {
         booking: finalBooking,
         totalBookings: updatedList.length,
       },
-      { status: 201, headers: CORS_HEADERS }
+      { status: 201, headers: cors }
     );
   } catch (error: any) {
     return NextResponse.json(
       { success: false, error: error.message || "Failed to sync booking" },
-      { status: 500, headers: CORS_HEADERS }
+      { status: 500, headers: cors }
     );
   }
 }
 
-// DELETE /api/bookings?id=<id> -> deletes a booking by id (Studio OS only)
+// DELETE /api/bookings?id=<id> -> deletes a booking (canDeleteBooking permission only)
 export async function DELETE(req: NextRequest) {
-  if (!isAuthorizedStudioRequest(req)) {
-    return NextResponse.json(
-      { success: false, error: "Unauthorized delete request." },
-      { status: 403, headers: CORS_HEADERS }
-    );
-  }
+  const cors = getStudioCorsHeaders(req, "GET, POST, PUT, PATCH, DELETE, OPTIONS", "Content-Type, Authorization, x-rse-studio-sync");
+  const auth = await requireStudioPermission(req, "canDeleteBooking", cors);
+  if (!auth.ok) return auth.response;
+
   try {
     const { searchParams } = new URL(req.url);
     const id = searchParams.get("id");
     if (!id) {
-      return NextResponse.json(
-        { success: false, error: "Missing booking id" },
-        { status: 400, headers: CORS_HEADERS }
-      );
+      return NextResponse.json({ success: false, error: "Missing booking id" }, { status: 400, headers: cors });
     }
 
-    const current = loadStoredBookings();
-    const updatedList = current.filter((b) => b.id !== id);
-    saveBookings(updatedList);
-
+    let authoritativeList: Booking[] = loadStoredBookings().filter((b) => b.id !== id);
     if (isMongoConfigured()) {
       await deleteBookingFromMongo(id);
+      const mb = await fetchBookingsFromMongo().catch(() => null);
+      if (Array.isArray(mb)) {
+        authoritativeList = mb;
+      }
       try {
         const existingClients = await fetchClientsFromMongo();
         if (Array.isArray(existingClients)) {
-          const reconciled = reconcileClientsFromBookings(updatedList, existingClients);
-          for (const rc of reconciled) {
-            await saveClientToMongo(rc);
-          }
+          const reconciled = reconcileClientsFromBookings(authoritativeList, existingClients);
+          await Promise.allSettled(reconciled.map((rc) => saveClientToMongo(rc)));
         }
       } catch (_) {}
     }
+    saveBookings(authoritativeList);
 
     return NextResponse.json(
-      { success: true, message: "Booking deleted successfully", totalBookings: updatedList.length },
-      { headers: CORS_HEADERS }
+      { success: true, message: "Booking deleted successfully", totalBookings: authoritativeList.length },
+      { headers: cors }
     );
   } catch (error: any) {
     return NextResponse.json(
       { success: false, error: error.message || "Failed to delete booking" },
-      { status: 500, headers: CORS_HEADERS }
+      { status: 500, headers: cors }
     );
   }
 }

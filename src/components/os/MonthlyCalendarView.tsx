@@ -2,8 +2,21 @@
 
 import React, { useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight, Plus, Calendar as CalendarIcon, Clock, User } from "lucide-react";
-import { Booking, StaffMember } from "@/types";
-import { STUDIO_CONFIG, StudioHoliday } from "@/data/servicesData";
+import { Booking, BookingStatus, StaffMember } from "@/types";
+import { STUDIO_CONFIG, StudioHoliday, isSameDayEditBooking } from "@/data/servicesData";
+import { getIstTodayString, isBookingOccupyingCapacity } from "@/lib/slotCapacity";
+
+const STATUS_LABELS_GUJ: Record<BookingStatus, string> = {
+  new_deposit_pending: "૫૦% એડવાન્સ બાકી",
+  awaiting_footage: "ડેટા વેઇટિંગ",
+  in_selection_cut: "સિલેક્શન & કટ",
+  in_edit_polish: "મેઈન એડિટિંગ",
+  preview_sent: "પ્રિવ્યૂ મોકલ્યો",
+  in_client_review: "ક્લાયન્ટ રિવ્યુ",
+  in_revision: "કરેક્શન ચાલુ",
+  ready_for_final: "ફાઇનલ તૈયાર",
+  delivered_done: "ડિલિવર થયું",
+};
 
 interface MonthlyCalendarViewProps {
   bookings: Booking[];
@@ -40,11 +53,11 @@ export default function MonthlyCalendarView({
   onSelectBooking,
   onAddBookingForDate,
 }: MonthlyCalendarViewProps) {
-  const today = new Date();
-  const todayYmd = toYmd(today.getFullYear(), today.getMonth(), today.getDate());
+  const todayYmd = getIstTodayString();
+  const today = new Date(`${todayYmd}T00:00:00`);
 
-  const [viewYear, setViewYear] = useState(today.getFullYear());
-  const [viewMonth, setViewMonth] = useState(today.getMonth());
+  const [viewYear, setViewYear] = useState<number>(today.getFullYear());
+  const [viewMonth, setViewMonth] = useState<number>(today.getMonth());
   const [selectedDay, setSelectedDay] = useState<string>(todayYmd);
 
   const prevMonth = () => {
@@ -116,12 +129,13 @@ export default function MonthlyCalendarView({
         dueEntry.dueToday.push(b);
       }
 
-      if (
-        b.slotDate &&
-        b.status !== "delivered_done" &&
-        b.status !== "preview_sent" &&
-        b.status !== "in_client_review"
-      ) {
+      if (isBookingOccupyingCapacity(b, todayYmd)) {
+        if (isSameDayEditBooking(b)) {
+          const entry = ensure(b.slotDate);
+          if (!entry.running.some((x) => x.id === b.id)) entry.running.push(b);
+          entry.occupiedCount = STUDIO_CONFIG.DAILY_MAX_SLOTS;
+          continue;
+        }
         const bStart = new Date(`${b.slotDate}T00:00:00`);
         const span = Math.max(1, Math.ceil((b.editorDays || 1) + (b.delayDays || 0)));
         for (let i = 0; i < span; i++) {
@@ -255,7 +269,7 @@ export default function MonthlyCalendarView({
                 type="button"
                 key={cell.ymd}
                 onClick={() => setSelectedDay(cell.ymd)}
-                className={`min-h-[84px] p-1.5 rounded-xl border text-left flex flex-col justify-between transition-colors cursor-pointer ${
+                className={`min-h-[60px] sm:min-h-[84px] p-1 sm:p-1.5 rounded-lg sm:rounded-xl border text-left flex flex-col justify-between transition-colors cursor-pointer overflow-hidden ${
                   isSelected
                     ? "border-[#6B2E4C] bg-[#6B2E4C]/[0.04] ring-2 ring-[#6B2E4C]/20"
                     : isClosed
@@ -263,9 +277,9 @@ export default function MonthlyCalendarView({
                     : "border-[#E4E1DA] bg-white hover:border-[#6B2E4C]/40"
                 }`}
               >
-                <div className="flex items-center justify-between w-full gap-1">
+                <div className="flex items-center justify-between w-full gap-0.5 sm:gap-1">
                   <span
-                    className={`text-xs font-bold tabular-nums px-1.5 py-0.5 rounded-md ${
+                    className={`text-[11px] sm:text-xs font-bold tabular-nums px-1 sm:px-1.5 py-0.5 rounded-md ${
                       isToday
                         ? "bg-[#6B2E4C] text-white"
                         : cell.isSunday
@@ -275,12 +289,32 @@ export default function MonthlyCalendarView({
                   >
                     {cell.dayNum}
                   </span>
-                  <span className={`text-[10px] font-mono font-bold px-1.5 py-0.2 rounded ${capColor}`}>
+                  <span className={`hidden sm:inline-block text-[10px] font-mono font-bold px-1.5 py-0.5 rounded ${capColor}`}>
                     {isClosed ? "બંધ" : `${occupied}/${STUDIO_CONFIG.DAILY_MAX_SLOTS}`}
                   </span>
                 </div>
 
-                <div className="space-y-0.5 w-full mt-1">
+                {/* Mobile compact indicator */}
+                <div className="flex sm:hidden items-center justify-between w-full mt-1">
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      isClosed
+                        ? "bg-stone-300"
+                        : occupied >= STUDIO_CONFIG.DAILY_MAX_SLOTS
+                        ? "bg-red-500"
+                        : occupied > 0
+                        ? "bg-amber-500"
+                        : "bg-emerald-500"
+                    }`}
+                  />
+                  {dayItems.length > 0 && (
+                    <span className="text-[9px] font-mono font-bold text-[#6B2E4C]">
+                      {dayItems.length}
+                    </span>
+                  )}
+                </div>
+
+                <div className="hidden sm:block space-y-0.5 w-full mt-1">
                   {holiday && (
                     <div className="text-[9px] font-semibold text-amber-800 bg-amber-50 px-1 rounded truncate">
                       {holiday.name}
@@ -289,7 +323,7 @@ export default function MonthlyCalendarView({
                   {dayItems.slice(0, 2).map((b) => (
                     <div
                       key={b.id}
-                      className={`text-[10px] px-1 py-0.2 rounded truncate font-semibold ${
+                      className={`text-[10px] px-1 py-0.5 rounded truncate font-semibold ${
                         b.deliveryDate === cell.ymd
                           ? "bg-emerald-100 text-emerald-900"
                           : "bg-[#6B2E4C]/10 text-[#6B2E4C]"
@@ -406,7 +440,7 @@ export default function MonthlyCalendarView({
                   >
                     <div className="flex justify-between text-[11px]">
                       <span className="font-mono font-bold text-emerald-900">{b.code}</span>
-                      <span className="font-semibold text-emerald-800">{b.status}</span>
+                      <span className="font-semibold text-emerald-800">{STATUS_LABELS_GUJ[b.status] || b.status}</span>
                     </div>
                     <p className="text-xs font-bold text-[#1C1C1E] truncate">
                       {b.coupleNames} • {b.studioOrClient}

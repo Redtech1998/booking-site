@@ -45,23 +45,14 @@ export const metadata: Metadata = {
       "Reserve wedding film editing, highlight teasers & 4K color grading slots. Direct courier & cloud ingest with guaranteed delivery dates.",
     url: "https://book.rsegnr.in",
     siteName: "RSE | Post Production House",
-    images: [
-      {
-        url: "/rse-logo.png",
-        width: 800,
-        height: 800,
-        alt: "RSE Post Production House Official Logo",
-      },
-    ],
     locale: "en_IN",
     type: "website",
   },
   twitter: {
-    card: "summary",
+    card: "summary_large_image",
     title: "Book Wedding Video Editing | RSE Post Production House",
     description:
       "Wedding highlight editing, teaser cuts & 4K color grading. Book online with instant slot lock.",
-    images: ["/rse-logo.png"],
   },
   icons: {
     icon: [

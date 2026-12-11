@@ -196,8 +196,8 @@ export default function BookingPortalPage() {
   const [projectNotes, setProjectNotes] = useState<string>("");
   const [cameraProfile, setCameraProfile] = useState<string>("Sony S-Log3 / S-Gamut3.Cine");
 
-  // Google Map Toggle & Address Copy State (Defaults to open for courier/porter)
-  const [showAddressMap, setShowAddressMap] = useState<boolean>(true);
+  // Google Map Toggle & Address Copy State (Collapsed by default for compact Step 4)
+  const [showAddressMap, setShowAddressMap] = useState<boolean>(false);
   const [copiedAddress, setCopiedAddress] = useState<boolean>(false);
 
   const handleCopyAddress = () => {
@@ -216,23 +216,28 @@ export default function BookingPortalPage() {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
-  // Private Tracker & Offer Modals
+  // Private Tracker Modal & Returning Studio Profile
   const [showTrackerModal, setShowTrackerModal] = useState<boolean>(false);
-  const [showOfferPopup, setShowOfferPopup] = useState<boolean>(false);
+  const [honeypotWebsite, setHoneypotWebsite] = useState<string>("");
+  const [savedStudioProfile, setSavedStudioProfile] = useState<{
+    studioName: string;
+    contactPerson: string;
+    whatsappNumber: string;
+    clientEmail: string;
+    country: string;
+    city: string;
+    region: RegionType;
+    cameraProfile?: string;
+  } | null>(null);
 
-  const dismissOffer = () => {
-    setShowOfferPopup(false);
-    try {
-      sessionStorage.setItem("rse_offer_dismissed", "true");
-    } catch (_) {}
-  };
-
-  // Restore draft & last confirmed booking on mount
+  // Restore draft, studio profile, & last confirmed booking on mount
   useEffect(() => {
     try {
-      if (sessionStorage.getItem("rse_offer_dismissed") !== "true") {
-        setShowOfferPopup(true);
+      const profileRaw = localStorage.getItem("rse_studio_profile_v1");
+      if (profileRaw) {
+        setSavedStudioProfile(JSON.parse(profileRaw));
       }
+
       const savedConfirmed = sessionStorage.getItem("rse_confirmed_booking");
       if (savedConfirmed) {
         setConfirmedBooking(JSON.parse(savedConfirmed));
@@ -313,6 +318,55 @@ export default function BookingPortalPage() {
     selectedServicesList.length > 0
       ? selectedServicesList.reduce((sum, s) => sum + (s.clientDays ?? 4), 0)
       : 0;
+
+  // Multi-day working-capacity check across all required editorDays
+  const multiDayConflictDate = (() => {
+    if (!selectedDate || selectedServicesList.length === 0 || hasSdeSelected) return null;
+    const neededDays = Math.max(1, Math.ceil(totalCombinedEditorDays));
+    const cursor = new Date(`${selectedDate}T00:00:00`);
+    let checked = 0;
+    let guard = 0;
+    while (checked < neededDays && guard < 30) {
+      guard += 1;
+      if (cursor.getDay() !== 0) {
+        const ymd = toLocalYmd(cursor);
+        const st = getSlotAvailability(ymd);
+        if (!st.isAvailable) {
+          return { date: ymd, reason: st.reason || "Capacity Full" };
+        }
+        checked += 1;
+      }
+      cursor.setDate(cursor.getDate() + 1);
+    }
+    return null;
+  })();
+
+  const findNextMultiDayWindow = (fromYmd: string, neededDays: number): string => {
+    const cursor = new Date(`${fromYmd}T00:00:00`);
+    for (let i = 1; i <= 45; i++) {
+      cursor.setDate(cursor.getDate() + 1);
+      if (cursor.getDay() === 0) continue;
+      const startYmd = toLocalYmd(cursor);
+      const inner = new Date(`${startYmd}T00:00:00`);
+      let ok = true;
+      let checked = 0;
+      let guard = 0;
+      while (checked < neededDays && guard < 30) {
+        guard += 1;
+        if (inner.getDay() !== 0) {
+          const st = getSlotAvailability(toLocalYmd(inner));
+          if (!st.isAvailable) {
+            ok = false;
+            break;
+          }
+          checked += 1;
+        }
+        inner.setDate(inner.getDate() + 1);
+      }
+      if (ok) return startYmd;
+    }
+    return fromYmd;
+  };
 
   // Delivery date calculation passing the accurate combined days
   const promisedDeliveryDate = primaryService
@@ -460,6 +514,7 @@ export default function BookingPortalPage() {
         editorDays: totalCombinedEditorDays,
         clientDays: totalCombinedClientDays,
         deliveryMethod: dataDeliveryMethod,
+        ...({ website_url: honeypotWebsite } as any),
         courierName:
           dataDeliveryMethod === "courier"
             ? hddTiming === "future"
@@ -522,6 +577,18 @@ export default function BookingPortalPage() {
       try {
         sessionStorage.setItem("rse_confirmed_booking", JSON.stringify(savedBooking));
         sessionStorage.removeItem("rse_booking_draft");
+        const profilePayload = {
+          studioName: studioName.trim(),
+          contactPerson: contactPerson.trim(),
+          whatsappNumber: normalizedPhone || whatsappNumber.trim(),
+          clientEmail: clientEmail.trim(),
+          country,
+          city: city.trim(),
+          region: (region || "indian") as RegionType,
+          cameraProfile,
+        };
+        localStorage.setItem("rse_studio_profile_v1", JSON.stringify(profilePayload));
+        setSavedStudioProfile(profilePayload);
       } catch (_) {}
 
       // Call Zoho Confirmation API with authoritative server bookingCode
@@ -623,20 +690,20 @@ export default function BookingPortalPage() {
   return (
     <div className="min-h-screen bg-white text-[#2a2a2a] font-['Open_Sans',sans-serif]">
       {/* ── 01) LIVE PRODUCTION QUEUE & STATUS TICKER ── */}
-      <div className="bg-[#6b2e4c] text-[#f5e6cc] text-xs py-2 px-4 border-b border-[#a83d5b]/30">
+      <div className="bg-[#0f0f10] text-[#f5e6cc] text-xs py-2 px-4 border-b border-[#6b2e4c]/50">
         <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-1.5 text-center sm:text-left">
           <div className="flex items-center space-x-2">
             <span className="flex h-2 w-2 relative">
               <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-              <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+              <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-400"></span>
             </span>
-            <span className="font-semibold">
+            <span className="font-semibold tracking-wide">
               {publicActiveEditsCount > 0
                 ? `Live Production Queue: ${publicActiveEditsCount} Project(s) in Master Post-Production`
                 : "Live Studio Status: Open for New Bookings • 3 Dedicated Edit Suites"}
             </span>
           </div>
-          <div className="flex items-center space-x-3 text-[11px] text-[#f5e6cc]/90">
+          <div className="flex items-center space-x-3 text-[11px] text-[#f5e6cc]/80">
             <span className="hidden sm:inline">• Adobe Premiere Pro &amp; Apple FCP X</span>
             <span>• Cinema 4K Color Grading &amp; Audio Mastering</span>
             <span>• 100% On-Time Delivery Guarantee</span>
@@ -706,120 +773,68 @@ export default function BookingPortalPage() {
         </div>
       </header>
 
-      {/* ── 03) SPECIAL OFFER POPUP MODAL ── */}
-      {showOfferPopup && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4 animate-fadeIn">
-          <div className="bg-white border-2 border-[#6b2e4c] rounded-[1.5rem] max-w-lg w-full p-6 sm:p-7 space-y-4 shadow-2xl relative text-center">
-            <button
-              type="button"
-              onClick={dismissOffer}
-              className="absolute top-4 right-4 text-[#666] hover:text-[#0f0f10] p-1 rounded-full hover:bg-slate-100"
-              title="Close"
-            >
-              <X size={20} />
-            </button>
-
-            <div className="h-12 w-12 rounded-full bg-[#f5e6cc] text-[#6b2e4c] flex items-center justify-center mx-auto shadow-sm">
-              <Gift size={24} />
-            </div>
-
-            <div className="space-y-1">
-              <span className="text-[10px] uppercase font-bold tracking-wider px-2.5 py-0.5 rounded-full bg-[#6b2e4c14] text-[#6b2e4c]">
-                Exclusive Studio Offer
+      {/* ── Dark Cinema Suite Hero Band ── */}
+      <section className="relative bg-[#0f0f10] text-white overflow-hidden border-b border-[#6b2e4c]/30">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top,rgba(107,46,76,0.38),transparent_65%)]"
+        />
+        <div className="relative max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 pb-10 sm:pt-10 sm:pb-12 space-y-6">
+          <div className="text-center space-y-3">
+            <span className="inline-flex items-center space-x-2 px-3 py-1 rounded-full bg-[#6b2e4c]/30 border border-[#a83d5b]/40 text-[#f5e6cc] text-[11px] font-semibold tracking-wider uppercase">
+              <span>B2B Post-Production Suite</span>
+              <span aria-hidden="true">•</span>
+              <span>Gandhinagar &amp; Worldwide</span>
+            </span>
+            <h1 className="font-['Montserrat',sans-serif] text-3xl sm:text-5xl font-extrabold text-white tracking-tight">
+              Book Your{" "}
+              <span className="bg-gradient-to-r from-[#f5e6cc] via-[#e9b8c8] to-[#f5e6cc] bg-clip-text text-transparent">
+                Editing Slot
               </span>
-              <h3 className="font-['Montserrat',sans-serif] text-xl font-extrabold text-[#0f0f10]">
-                Experience RSE Wedding Editing
-              </h3>
-              <p className="text-xs text-[#4a4a4a] max-w-sm mx-auto">
-                International Studios get a <strong>100% Free 5-Minute Sample Edit</strong> (Zero
-                financial commitment). Experience our film grading and narrative flow first-hand.
-              </p>
+            </h1>
+            <p className="text-neutral-300 text-xs sm:text-sm max-w-xl mx-auto leading-relaxed">
+              Reserve dedicated edit &amp; 4K color suites for your wedding films, highlights, and multicam cuts in 4 simple steps.
+            </p>
+          </div>
+
+          {/* 🔒 Trust & Quality Badges (Dark Cinema Edition) */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-3xl mx-auto">
+            <div className="bg-white/[0.04] backdrop-blur-sm border border-white/10 rounded-xl p-3.5 flex items-center space-x-3 hover:border-[#f5e6cc]/30 transition-all">
+              <div className="h-9 w-9 rounded-lg bg-[#6b2e4c]/50 text-[#f5e6cc] flex items-center justify-center shrink-0 border border-[#a83d5b]/40">
+                <ShieldCheck className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="font-bold text-xs text-white">100% NDA Protected</h2>
+                <p className="text-[11px] text-neutral-300">Zero client footage leakage guarantee</p>
+              </div>
             </div>
 
-            <div className="bg-[#f8f8f8] p-3 rounded-xl border border-[#e5e5e5] text-xs text-left space-y-1 text-[#4a4a4a]">
-              <p className="flex items-center space-x-1.5 text-[#166534] font-semibold">
-                <Check size={14} />
-                <span>Dedicated Senior Colorist & Narrative Editor</span>
-              </p>
-              <p className="flex items-center space-x-1.5 text-[#166534] font-semibold">
-                <Check size={14} />
-                <span>100% Non-Disclosure Agreement (NDA) Protected</span>
-              </p>
+            <div className="bg-white/[0.04] backdrop-blur-sm border border-white/10 rounded-xl p-3.5 flex items-center space-x-3 hover:border-emerald-400/30 transition-all">
+              <div className="h-9 w-9 rounded-lg bg-emerald-500/15 text-emerald-300 flex items-center justify-center shrink-0 border border-emerald-400/30">
+                <Sparkles className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="font-bold text-xs text-white">Guaranteed Schedule</h2>
+                <p className="text-[11px] text-neutral-300">Locked delivery timeline with zero delays</p>
+              </div>
             </div>
 
-            <div className="flex space-x-2 pt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setRegion("foreign");
-                  setCountry("United States");
-                  setSelectedServiceIds(["f_demo_5m"]);
-                  setCurrentStep(2);
-                  dismissOffer();
-                }}
-                className="flex-1 py-2.5 rounded-xl bg-[#6b2e4c] hover:bg-[#a83d5b] text-[#f5e6cc] font-semibold text-xs shadow-md shadow-[#6b2e4c4d] transition-all"
-              >
-                Claim Free 5-Min Demo
-              </button>
-              <button
-                type="button"
-                onClick={dismissOffer}
-                className="px-4 py-2.5 rounded-xl border border-[#e5e5e5] text-xs font-semibold text-[#4a4a4a] hover:bg-slate-50"
-              >
-                Explore All Slots
-              </button>
+            <div className="bg-white/[0.04] backdrop-blur-sm border border-white/10 rounded-xl p-3.5 flex items-center space-x-3 hover:border-[#e9b8c8]/30 transition-all">
+              <div className="h-9 w-9 rounded-lg bg-[#a83d5b]/30 text-[#f5e6cc] flex items-center justify-center shrink-0 border border-[#a83d5b]/40">
+                <Cloud className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="font-bold text-xs text-white">Direct Cloud Ingest</h2>
+                <p className="text-[11px] text-neutral-300">High-speed dedicated Google Drive upload</p>
+              </div>
             </div>
           </div>
         </div>
-      )}
+      </section>
 
       {/* ── Main Booking Section ── */}
-      <main className="py-8 sm:py-10 px-3 sm:px-6 lg:px-8 max-w-5xl mx-auto space-y-6 sm:space-y-8 pb-24 sm:pb-10">
-        {/* Section Header */}
-        <div className="text-center space-y-2">
-          <h1 className="font-['Montserrat',sans-serif] text-3xl sm:text-4xl font-extrabold text-[#0f0f10] tracking-tight">
-            Book Your{" "}
-            <span className="bg-gradient-to-r from-[#6b2e4c] to-[#a83d5b] bg-clip-text text-transparent">
-              Editing Slot
-            </span>
-          </h1>
-          <p className="text-[#4a4a4a] text-sm max-w-md mx-auto">
-            Check availability and book your bespoke editing slot in 4 simple steps
-          </p>
-        </div>
-
-        {/* 🔒 Trust & Quality Badges */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-3xl mx-auto">
-          <div className="bg-white border border-[#e5e5e5] rounded-xl p-3 flex items-center space-x-2.5 shadow-sm hover:border-[#6b2e4c]/30 transition-all">
-            <div className="h-9 w-9 rounded-lg bg-[#6b2e4c14] text-[#6b2e4c] flex items-center justify-center shrink-0">
-              <ShieldCheck className="h-5 w-5" />
-            </div>
-            <div>
-              <h5 className="font-bold text-xs text-[#0f0f10]">100% NDA Protected</h5>
-              <p className="text-[11px] text-[#666]">Zero client footage leakage guarantee</p>
-            </div>
-          </div>
-
-          <div className="bg-white border border-[#e5e5e5] rounded-xl p-3 flex items-center space-x-2.5 shadow-sm hover:border-[#22c55e]/30 transition-all">
-            <div className="h-9 w-9 rounded-lg bg-[#22c55e1a] text-[#166534] flex items-center justify-center shrink-0">
-              <Sparkles className="h-5 w-5" />
-            </div>
-            <div>
-              <h5 className="font-bold text-xs text-[#0f0f10]">Guaranteed Schedule</h5>
-              <p className="text-[11px] text-[#666]">Locked delivery timeline with zero delays</p>
-            </div>
-          </div>
-
-          <div className="bg-white border border-[#e5e5e5] rounded-xl p-3 flex items-center space-x-2.5 shadow-sm hover:border-[#a83d5b]/30 transition-all">
-            <div className="h-9 w-9 rounded-lg bg-[#a83d5b14] text-[#a83d5b] flex items-center justify-center shrink-0">
-              <Cloud className="h-5 w-5" />
-            </div>
-            <div>
-              <h5 className="font-bold text-xs text-[#0f0f10]">Direct Cloud Ingest</h5>
-              <p className="text-[11px] text-[#666]">High-speed dedicated Google Drive upload</p>
-            </div>
-          </div>
-        </div>
+      <main className="bg-[#faf8f5] py-6 sm:py-8 px-3 sm:px-6 lg:px-8">
+        <div className="max-w-5xl mx-auto space-y-6 sm:space-y-8 pb-24 sm:pb-10">
 
         {/* 4 Step Progress Pills */}
         <div className="w-full max-w-xl mx-auto pt-1">
@@ -1506,6 +1521,59 @@ export default function BookingPortalPage() {
                       </span>
                     </div>
 
+                    {/* 1-Tap Popular Studio Combos */}
+                    <div className="bg-[#faf8f5] border border-[#e5e5e5] rounded-xl p-3 space-y-2">
+                      <span className="text-[11px] font-bold text-[#6b2e4c] uppercase tracking-wider block">
+                        Popular Studio Combos (1-Tap Select):
+                      </span>
+                      <div className="flex flex-wrap gap-2">
+                        {(region === "indian"
+                          ? [
+                              {
+                                label: "Highlight + Teaser",
+                                ids: ["in_wedding_highlight", "in_wedding_teaser"],
+                              },
+                              {
+                                label: "Full Indian Wedding Suite",
+                                ids: ["in_wedding_highlight", "in_wedding_teaser", "in_trad_multi_cam"],
+                              },
+                              {
+                                label: "Highlight + Reel",
+                                ids: ["in_wedding_highlight", "in_wedding_reel"],
+                              },
+                            ]
+                          : [
+                              {
+                                label: "Wedding Highlight + Doc Film",
+                                ids: ["f_wedding_highlight", "f_wedding_doc_film"],
+                              },
+                              {
+                                label: "Doc Highlight + Full Film",
+                                ids: ["f_wedding_doc_highlight", "f_wedding_full_film"],
+                              },
+                            ]
+                        ).map((combo) => {
+                          const isComboActive =
+                            combo.ids.length === selectedServiceIds.length &&
+                            combo.ids.every((id) => selectedServiceIds.includes(id));
+                          return (
+                            <button
+                              key={combo.label}
+                              type="button"
+                              onClick={() => setSelectedServiceIds(combo.ids)}
+                              className={`text-[11px] font-semibold px-3 py-1.5 rounded-lg border transition-all cursor-pointer ${
+                                isComboActive
+                                  ? "bg-[#6b2e4c] text-[#f5e6cc] border-[#6b2e4c] shadow-sm"
+                                  : "bg-white text-[#2a2a2a] border-[#e5e5e5] hover:border-[#a83d5b] hover:text-[#6b2e4c]"
+                              }`}
+                            >
+                              {combo.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                       {availableServices.map((srv) => {
                         const isSelected = selectedServiceIds.includes(srv.id);
@@ -1563,16 +1631,44 @@ export default function BookingPortalPage() {
                       })}
                     </div>
 
-                    {/* Selected Deliverables Summary Pill */}
-                    <div className="bg-[#f8f8f8] border border-[#e5e5e5] rounded-xl p-3.5 space-y-2 text-xs">
-                      <div className="flex items-center justify-between">
+                    {/* Visual Production Timeline Bar & Deliverables Summary */}
+                    <div className="bg-[#f8f8f8] border border-[#e5e5e5] rounded-xl p-4 space-y-3 text-xs">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
                         <span className="font-bold text-[#6b2e4c]">
-                          Selected Deliverables ({selectedServicesList.length}):
+                          Selected Deliverables ({selectedServicesList.length}) • {totalCombinedClientDays} Working Days
                         </span>
                         <span className="text-[#166534] font-bold font-mono">
                           Promised Delivery Due: {formatDisplayDate(promisedDeliveryDate)}
                         </span>
                       </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+                        <div className="bg-white border border-[#e5e5e5] rounded-lg px-3 py-2">
+                          <span className="text-[10px] uppercase font-bold text-[#666] block">
+                            1. Slot &amp; Ingest Cut-off
+                          </span>
+                          <span className="font-semibold text-[#0f0f10] text-[11px]">
+                            {formatDisplayDate(selectedDate)} (12:00 PM)
+                          </span>
+                        </div>
+                        <div className="bg-white border border-[#6b2e4c]/30 rounded-lg px-3 py-2">
+                          <span className="text-[10px] uppercase font-bold text-[#6b2e4c] block">
+                            2. Edit &amp; 4K Color
+                          </span>
+                          <span className="font-semibold text-[#0f0f10] text-[11px]">
+                            {totalCombinedClientDays} Working Days Suite Lock
+                          </span>
+                        </div>
+                        <div className="bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+                          <span className="text-[10px] uppercase font-bold text-[#166534] block">
+                            3. Master Delivery
+                          </span>
+                          <span className="font-bold text-[#166534] text-[11px] font-mono">
+                            {formatDisplayDate(promisedDeliveryDate)}
+                          </span>
+                        </div>
+                      </div>
+
                       <div className="flex flex-wrap gap-1.5">
                         {selectedServicesList.map((s) => (
                           <span
@@ -1587,6 +1683,29 @@ export default function BookingPortalPage() {
                     </div>
                   </div>
                 )}
+
+                    {/* Multi-Day Production Capacity Check */}
+                    {multiDayConflictDate && (
+                      <div className="bg-amber-50 border border-amber-300 text-amber-950 rounded-xl p-3.5 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <strong>Multi-Day Suite Capacity Notice:</strong>{" "}
+                          <span>
+                            Your selected deliverables require {totalCombinedEditorDays} consecutive working days, but{" "}
+                            <strong>{formatDisplayDate(multiDayConflictDate.date)}</strong> ({multiDayConflictDate.reason}).
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextWin = findNextMultiDayWindow(selectedDate, totalCombinedEditorDays);
+                            setSelectedDate(nextWin);
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-[#6b2e4c] hover:bg-[#a83d5b] text-[#f5e6cc] font-bold text-[11px] shrink-0 cursor-pointer"
+                        >
+                          Jump to Next Open Window
+                        </button>
+                      </div>
+                    )}
 
                     {/* Same Day Edit Exclusive Day Check */}
                     {sdeDateConflict && (
@@ -1620,7 +1739,7 @@ export default function BookingPortalPage() {
                   </button>
                   <button
                     type="button"
-                    disabled={!region || selectedServiceIds.length === 0 || sdeDateConflict}
+                    disabled={!region || selectedServiceIds.length === 0 || sdeDateConflict || Boolean(multiDayConflictDate)}
                     onClick={() => setCurrentStep(3)}
                     className="px-6 py-2.5 rounded-xl bg-[#6b2e4c] hover:bg-[#a83d5b] text-[#f5e6cc] font-semibold text-xs shadow-md shadow-[#6b2e4c4d] transition-all flex items-center space-x-2 disabled:opacity-40 disabled:cursor-not-allowed"
                   >
@@ -1649,6 +1768,49 @@ export default function BookingPortalPage() {
                     Enter your contact and location details for project delivery and WhatsApp updates
                   </p>
                 </div>
+
+                {/* Returning Studio 1-Click Auto-Fill (Device-Local Only) */}
+                {savedStudioProfile && (
+                  <div className="bg-[#f5e6cc]/40 border border-[#6b2e4c]/25 rounded-xl p-3 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="text-[#0f0f10]">
+                      <span className="font-bold text-[#6b2e4c]">
+                        Welcome back, {savedStudioProfile.studioName}!
+                      </span>{" "}
+                      <span className="text-[#4a4a4a]">
+                        Auto-fill your saved studio contact &amp; WhatsApp details?
+                      </span>
+                    </div>
+                    <div className="flex items-center space-x-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStudioName(savedStudioProfile.studioName);
+                          setContactPerson(savedStudioProfile.contactPerson);
+                          setCity(savedStudioProfile.city);
+                          setCountry(savedStudioProfile.country || (region === "foreign" ? "United States" : "India"));
+                          setWhatsappNumber(savedStudioProfile.whatsappNumber);
+                          setClientEmail(savedStudioProfile.clientEmail);
+                          setAutoDetectNotice(`Auto-filled saved details for ${savedStudioProfile.studioName}.`);
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-[#6b2e4c] hover:bg-[#a83d5b] text-[#f5e6cc] font-bold text-[11px] cursor-pointer"
+                      >
+                        Auto-Fill Studio Details
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          try {
+                            localStorage.removeItem("rse_studio_profile_v1");
+                          } catch {}
+                          setSavedStudioProfile(null);
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg border border-[#e5e5e5] bg-white text-[#525252] hover:text-[#0f0f10] text-[11px] font-semibold cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {/* 06) Auto-Detection Message if existing */}
                 {autoDetectNotice && (
@@ -2395,6 +2557,20 @@ export default function BookingPortalPage() {
                   </div>
                 </div>
 
+                {/* Honeypot anti-spam field (off-screen, hidden from real users) */}
+                <div className="sr-only" aria-hidden="true">
+                  <label htmlFor="website_url">Website URL</label>
+                  <input
+                    id="website_url"
+                    name="website_url"
+                    type="text"
+                    tabIndex={-1}
+                    autoComplete="off"
+                    value={honeypotWebsite}
+                    onChange={(e) => setHoneypotWebsite(e.target.value)}
+                  />
+                </div>
+
                 {/* Additional Notes */}
                 <div className="space-y-1 pt-2 border-t border-[#e5e5e5]">
                   <label className="text-xs font-bold text-[#6b2e4c] flex items-center space-x-1.5">
@@ -2511,27 +2687,40 @@ export default function BookingPortalPage() {
 
         {/* 📱 Mobile Sticky Action Bar */}
         {!confirmedBooking && (
-          <div className="sm:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#e5e5e5] p-3 safe-bottom shadow-[0_-4px_20px_rgba(0,0,0,0.08)] flex items-center justify-between">
-            <div className="space-y-0.5 text-left">
-              <span className="text-[10px] uppercase font-bold text-[#525252] block">
-                Step {currentStep} of 4:
-              </span>
-              <span className="text-xs font-bold text-[#6b2e4c] truncate block max-w-[170px]">
-                {currentStep === 1
-                  ? `Slot: ${formatDisplayDate(selectedDate)}`
-                  : currentStep === 2
-                  ? `${selectedServiceIds.length} Deliverable(s)`
-                  : currentStep === 3
-                  ? studioName || "Studio Details"
-                  : "Final Review"}
-              </span>
+          <div className="sm:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#e5e5e5] p-3 safe-bottom shadow-[0_-4px_20px_rgba(0,0,0,0.08)] flex items-center justify-between gap-2">
+            <div className="flex items-center space-x-2 min-w-0">
+              {currentStep > 1 && (
+                <button
+                  type="button"
+                  onClick={() => setCurrentStep((prev) => Math.max(1, prev - 1))}
+                  className="px-2.5 py-2 rounded-xl border border-[#e5e5e5] bg-[#f8f8f8] text-[#2a2a2a] font-bold text-xs shrink-0"
+                  aria-label="Go back to previous step"
+                >
+                  ← Back
+                </button>
+              )}
+              <div className="space-y-0.5 text-left min-w-0">
+                <span className="text-[10px] uppercase font-bold text-[#525252] block">
+                  Step {currentStep} of 4:
+                </span>
+                <span className="text-xs font-bold text-[#6b2e4c] truncate block max-w-[140px]">
+                  {currentStep === 1
+                    ? `Slot: ${formatDisplayDate(selectedDate)}`
+                    : currentStep === 2
+                    ? `${selectedServiceIds.length} Deliverable(s)`
+                    : currentStep === 3
+                    ? studioName || "Studio Details"
+                    : "Final Review"}
+                </span>
+              </div>
             </div>
 
             <button
               type="button"
               disabled={
                 (currentStep === 1 && (!selectedDate || !getSlotAvailability(selectedDate).isAvailable)) ||
-                (currentStep === 2 && (!region || selectedServiceIds.length === 0 || sdeDateConflict)) ||
+                (currentStep === 2 &&
+                  (!region || selectedServiceIds.length === 0 || sdeDateConflict || Boolean(multiDayConflictDate))) ||
                 (currentStep === 3 &&
                   (!studioName.trim() ||
                     !contactPerson.trim() ||
@@ -2549,7 +2738,7 @@ export default function BookingPortalPage() {
                   if (formElem) formElem.requestSubmit();
                 }
               }}
-              className="px-4 py-2.5 rounded-xl bg-[#6b2e4c] text-[#f5e6cc] font-bold text-xs shadow-md transition-all disabled:opacity-40"
+              className="px-4 py-2.5 rounded-xl bg-[#6b2e4c] text-[#f5e6cc] font-bold text-xs shadow-md transition-all disabled:opacity-40 shrink-0"
             >
               {currentStep === 4
                 ? isSubmitting
@@ -2559,6 +2748,7 @@ export default function BookingPortalPage() {
             </button>
           </div>
         )}
+        </div>
       </main>
 
       {/* ── Official Footer ── */}
