@@ -754,7 +754,7 @@ export default function BookingPortalPage() {
               className="h-10 w-10 rounded-full object-contain shadow-sm border border-[#6b2e4c]/20 group-hover:scale-105 transition-transform"
             />
             <span className="font-['Montserrat',sans-serif] text-sm sm:text-base font-bold text-[#6b2e4c] tracking-wide">
-              | Post Production
+              | Post Production House
             </span>
           </Link>
 
