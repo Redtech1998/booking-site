@@ -649,7 +649,7 @@ export default function RseOsPage() {
   const [formNotes, setFormNotes] = useState("");
   const [formPrice, setFormPrice] = useState(4500);
   const [formAdvanceAmount, setFormAdvanceAmount] = useState<number>(1000);
-  const [formAdvancePaid, setFormAdvancePaid] = useState<boolean>(true);
+  const [formAdvancePaid, setFormAdvancePaid] = useState<boolean>(false);
   const [formClientDays, setFormClientDays] = useState<number>(4);
   const [formUnits, setFormUnits] = useState<number>(1);
   const [formUnitRate, setFormUnitRate] = useState<number>(4500);
@@ -780,7 +780,7 @@ export default function RseOsPage() {
       setFormPrice(4500);
       setFormAdvanceAmount(2250);
     }
-    setFormAdvancePaid(true);
+    setFormAdvancePaid(false);
     setFormAssignedTo("");
     setFormRawLink("");
     setFormNotes("");
@@ -806,7 +806,7 @@ export default function RseOsPage() {
       setFormClientDays(5);
       setFormDeliveryDate(calculateDefaultDeliveryDate(dateStr, 5, formDeliveryMethod));
     }
-    setFormAdvancePaid(true);
+    setFormAdvancePaid(false);
     setFormAssignedTo("");
     setFormRawLink("");
     setFormNotes("");
@@ -835,7 +835,7 @@ export default function RseOsPage() {
       setFormClientDays(5);
       setFormDeliveryDate(calculateDefaultDeliveryDate(todayStr, 5, formDeliveryMethod));
     }
-    setFormAdvancePaid(true);
+    setFormAdvancePaid(false);
     setFormAssignedTo("");
     setFormRawLink("");
     setFormNotes("");
@@ -5495,13 +5495,15 @@ export default function RseOsPage() {
                 </div>
                 <div>
                   <label className="block text-2xs font-bold text-[#8E8E93] uppercase mb-1">
-                    જમા એડવાન્સ ({formRegion === "foreign" ? "USD $" : "INR ₹"})
+                    {formAdvancePaid ? "જમા એડવાન્સ" : "બાકી 50% એડવાન્સ"} ({formRegion === "foreign" ? "USD $" : "INR ₹"})
                   </label>
                   <input
                     type="number"
                     value={formAdvanceAmount}
                     onChange={(e) => setFormAdvanceAmount(Number(e.target.value))}
-                    className="w-full px-3 py-2 rounded-xl border border-[#D1D1D6] bg-white text-xs font-mono font-bold text-emerald-700 focus:outline-none focus:ring-1 focus:ring-[#6B2E4C]"
+                    className={`w-full px-3 py-2 rounded-xl border border-[#D1D1D6] bg-white text-xs font-mono font-bold focus:outline-none focus:ring-1 focus:ring-[#6B2E4C] ${
+                      formAdvancePaid ? "text-emerald-700" : "text-amber-700"
+                    }`}
                   />
                 </div>
               </div>
@@ -5573,15 +5575,26 @@ export default function RseOsPage() {
 
               {/* Row 5: Advance Paid Checkbox, Footage Method & Client WA Language */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center bg-[#F9F9FB] p-2.5 rounded-2xl border border-[#E5E5EA]">
-                <label className="flex items-center space-x-2 cursor-pointer select-none">
+                <label className="flex items-start space-x-2 cursor-pointer select-none">
                   <input
                     type="checkbox"
                     checked={formAdvancePaid}
                     onChange={(e) => setFormAdvancePaid(e.target.checked)}
-                    className="rounded text-[#6B2E4C] focus:ring-[#6B2E4C] h-4 w-4"
+                    className="rounded text-[#6B2E4C] focus:ring-[#6B2E4C] h-4 w-4 mt-0.5"
                   />
-                  <span className="text-xs font-bold text-[#1C1C1E]">
-                    ✓ એડવાન્સ જમા (Advance Paid)
+                  <span className="text-xs leading-tight">
+                    <span className="font-bold text-[#1C1C1E] block">
+                      50% એડવાન્સ પેમેન્ટ આવ્યું છે
+                    </span>
+                    <span
+                      className={`text-[10px] font-semibold ${
+                        formAdvancePaid ? "text-emerald-700" : "text-amber-700"
+                      }`}
+                    >
+                      {formAdvancePaid
+                        ? "✓ જમા → સીધું ડેટા વેઇટિંગમાં જશે"
+                        : "ટિક ન હોય → પેમેન્ટ બાકી રહેશે"}
+                    </span>
                   </span>
                 </label>
                 <div className="flex items-center space-x-1.5">
