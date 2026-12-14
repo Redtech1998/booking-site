@@ -78,12 +78,38 @@ function setupMenu(win) {
         {
           label: "Reload (તાજું કરો)",
           accelerator: "CmdOrCtrl+R",
-          click: () => win && win.webContents.reload(),
+          click: async () => {
+            if (!win || win.isDestroyed()) return;
+            const currentUrl = win.webContents.getURL();
+            const bestUrl = await resolveTargetUrl();
+            if (currentUrl.includes("book.rsegnr.in") && bestUrl !== CLOUD_URL) {
+              win.loadURL(bestUrl);
+            } else {
+              win.webContents.reload();
+            }
+          },
         },
         {
-          label: "Hard Reload",
+          label: "Hard Reload (Clear Cache)",
           accelerator: "CmdOrCtrl+Shift+R",
-          click: () => win && win.webContents.reloadIgnoringCache(),
+          click: async () => {
+            if (!win || win.isDestroyed()) return;
+            try {
+              await win.webContents.session.clearCache();
+              await win.webContents.session.clearStorageData({ storages: ["serviceworkers", "cachestorage"] });
+            } catch (_) {}
+            const bestUrl = await resolveTargetUrl();
+            win.loadURL(bestUrl);
+          },
+        },
+        { type: "separator" },
+        {
+          label: "Use Local Server (:3100)",
+          click: () => win && !win.isDestroyed() && win.loadURL(LOCAL_URL),
+        },
+        {
+          label: "Use Cloud (book.rsegnr.in)",
+          click: () => win && !win.isDestroyed() && win.loadURL(CLOUD_URL),
         },
         { type: "separator" },
         { role: "resetZoom" },
@@ -124,7 +150,11 @@ function setupMenu(win) {
       },
       {
         label: "તાજું કરો (Sync)",
-        click: () => win && win.webContents.reload(),
+        click: async () => {
+          if (!win || win.isDestroyed()) return;
+          const bestUrl = await resolveTargetUrl();
+          win.loadURL(bestUrl);
+        },
       },
     ]);
     app.dock.setMenu(dockMenu);
