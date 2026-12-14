@@ -1,7 +1,5 @@
 import { ImageResponse } from "next/og";
 
-export const runtime = "edge";
-
 export const alt = "RSE Post Production House — Book Your Wedding Editing Slot";
 export const size = {
   width: 1200,
@@ -57,13 +55,24 @@ export default function OpenGraphImage() {
               fontWeight: 700,
             }}
           >
-            ● 3 Dedicated Edit Suites
+            <span
+              style={{
+                width: "10px",
+                height: "10px",
+                borderRadius: "999px",
+                backgroundColor: "#34d399",
+              }}
+            />
+            <span>3 Dedicated Edit Suites</span>
           </div>
         </div>
 
         <div style={{ display: "flex", flexDirection: "column", gap: "20px", maxWidth: "960px" }}>
           <div
             style={{
+              display: "flex",
+              flexWrap: "wrap",
+              gap: "16px",
               fontSize: "66px",
               fontWeight: 800,
               lineHeight: 1.1,
@@ -71,7 +80,7 @@ export default function OpenGraphImage() {
               color: "#ffffff",
             }}
           >
-            Book Your Wedding{" "}
+            <span>Book Your Wedding</span>
             <span style={{ color: "#f5e6cc" }}>Editing Slot</span>
           </div>
           <div
@@ -97,7 +106,7 @@ export default function OpenGraphImage() {
             fontWeight: 600,
           }}
         >
-          <span>100% NDA Protected • Guaranteed Delivery Timeline</span>
+          <span>100% NDA Protected | Guaranteed Delivery Timeline</span>
           <span style={{ color: "#a1a1aa" }}>book.rsegnr.in</span>
         </div>
       </div>
