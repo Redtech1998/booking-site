@@ -1,6 +1,48 @@
 import type { Metadata, Viewport } from "next";
+import {
+  Noto_Sans_Gujarati,
+  Inter,
+  JetBrains_Mono,
+  Montserrat,
+  Open_Sans,
+} from "next/font/google";
 import "./globals.css";
 import { AppProvider } from "@/context/AppContext";
+
+const notoGujarati = Noto_Sans_Gujarati({
+  subsets: ["gujarati", "latin"],
+  weight: ["400", "500", "600", "700", "800"],
+  variable: "--font-gujarati",
+  display: "swap",
+});
+
+const inter = Inter({
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
+  variable: "--font-inter",
+  display: "swap",
+});
+
+const jetbrainsMono = JetBrains_Mono({
+  subsets: ["latin"],
+  weight: ["500", "700"],
+  variable: "--font-jetbrains-mono",
+  display: "swap",
+});
+
+const montserrat = Montserrat({
+  subsets: ["latin"],
+  weight: ["600", "700", "800"],
+  variable: "--font-montserrat",
+  display: "swap",
+});
+
+const openSans = Open_Sans({
+  subsets: ["latin"],
+  weight: ["400", "600", "700"],
+  variable: "--font-open-sans",
+  display: "swap",
+});
 
 export const viewport: Viewport = {
   themeColor: "#6b2e4c",
@@ -142,12 +184,11 @@ const jsonLd = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="gu">
+    <html
+      lang="en"
+      className={`${notoGujarati.variable} ${inter.variable} ${jetbrainsMono.variable} ${montserrat.variable} ${openSans.variable}`}
+    >
       <head>
-        <link
-          rel="stylesheet"
-          href="https://fonts.googleapis.com/css2?family=Noto+Sans+Gujarati:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap"
-        />
         <script
           type="application/ld+json"
           dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}

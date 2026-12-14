@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { Booking, SopStepStatus } from "@/types";
-import { isAuthorizedStudioRequest, unauthorizedStudioResponse } from "@/lib/studioAuth";
+import { unauthorizedStudioResponse } from "@/lib/studioAuth";
+import { resolveStudioActor } from "@/lib/studioServerAuth";
 import { getBookingSopSteps, suggestBookingStatusFromSop } from "@/lib/sopWorkflow";
 import {
   ParsedSopOperation,
@@ -8,7 +9,8 @@ import {
 } from "@/lib/sopAiParser";
 
 export async function POST(req: NextRequest) {
-  if (!isAuthorizedStudioRequest(req)) {
+  const actor = await resolveStudioActor(req);
+  if (!actor) {
     return unauthorizedStudioResponse();
   }
 

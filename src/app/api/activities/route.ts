@@ -2,22 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import fs from "fs";
 import path from "path";
 import { StudioActivityLog } from "@/types";
-import {
-  isMongoConfigured,
-  fetchActivitiesFromMongo,
-  saveActivityToMongo,
-} from "@/lib/mongodb";
-import { isAuthorizedStudioRequest, unauthorizedStudioResponse } from "@/lib/studioAuth";
+import { isMongoConfigured, fetchActivitiesFromMongo, saveActivityToMongo } from "@/lib/mongodb";
+import { getStudioCorsHeaders } from "@/lib/studioAuth";
+import { requireStudioPermission } from "@/lib/studioServerAuth";
 
 const DATA_FILE = path.join(process.cwd(), "src/data/activities-live.json");
 const TMP_FILE = "/tmp/rse_activities_live.json";
-
-const CORS_HEADERS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization",
-  "Cache-Control": "no-store, no-cache, must-revalidate",
-};
 
 function loadLocalActivities(): StudioActivityLog[] {
   for (const file of [DATA_FILE, TMP_FILE]) {
@@ -40,65 +30,72 @@ function saveLocalActivities(items: StudioActivityLog[]) {
   }
 }
 
-export async function OPTIONS() {
-  return new NextResponse(null, { status: 200, headers: CORS_HEADERS });
+export async function OPTIONS(req: NextRequest) {
+  return new NextResponse(null, {
+    status: 200,
+    headers: getStudioCorsHeaders(req, "GET, POST, OPTIONS"),
+  });
 }
 
 export async function GET(req: NextRequest) {
-  if (!isAuthorizedStudioRequest(req)) {
-    return unauthorizedStudioResponse(CORS_HEADERS);
-  }
+  const cors = getStudioCorsHeaders(req, "GET, POST, OPTIONS");
+  const auth = await requireStudioPermission(req, undefined, cors);
+  if (!auth.ok) return auth.response;
+  const { actor } = auth;
+  const canViewAll = actor.isSuperAdmin || actor.perms.canViewAllBookings;
+
+  const filterList = (list: StudioActivityLog[]) =>
+    canViewAll
+      ? list
+      : list.filter(
+          (a) => a.targetStaffId === actor.staffId || a.actorId === actor.staffId
+        );
 
   if (isMongoConfigured()) {
     try {
       const mongoActivities = await fetchActivitiesFromMongo(250);
       if (mongoActivities && Array.isArray(mongoActivities)) {
         saveLocalActivities(mongoActivities);
+        const filtered = filterList(mongoActivities);
         return NextResponse.json(
-          { activities: mongoActivities, count: mongoActivities.length, source: "mongodb" },
-          { headers: CORS_HEADERS }
+          { activities: filtered, count: filtered.length, source: "mongodb" },
+          { headers: cors }
         );
       }
     } catch (_) {}
   }
 
-  const local = loadLocalActivities();
+  const filtered = filterList(loadLocalActivities());
   return NextResponse.json(
-    { activities: local, count: local.length, source: "local" },
-    { headers: CORS_HEADERS }
+    { activities: filtered, count: filtered.length, source: "local" },
+    { headers: cors }
   );
 }
 
 export async function POST(req: NextRequest) {
-  if (!isAuthorizedStudioRequest(req)) {
-    return unauthorizedStudioResponse(CORS_HEADERS);
-  }
+  const cors = getStudioCorsHeaders(req, "GET, POST, OPTIONS");
+  const auth = await requireStudioPermission(req, undefined, cors);
+  if (!auth.ok) return auth.response;
 
   try {
     const entry: StudioActivityLog = await req.json();
     if (!entry || !entry.id || !entry.title) {
-      return NextResponse.json(
-        { error: "Invalid activity entry" },
-        { status: 400, headers: CORS_HEADERS }
-      );
+      return NextResponse.json({ error: "Invalid activity entry" }, { status: 400, headers: cors });
     }
 
     let savedToMongo = false;
     if (isMongoConfigured()) {
-      savedToMongo = await saveActivityToMongo(entry);
+      savedToMongo = await saveActivityToMongo(entry).catch(() => false);
     }
 
     const current = loadLocalActivities().filter((a) => a.id !== entry.id);
     saveLocalActivities([entry, ...current]);
 
-    return NextResponse.json(
-      { success: true, activity: entry, savedToMongo },
-      { status: 200, headers: CORS_HEADERS }
-    );
+    return NextResponse.json({ success: true, activity: entry, savedToMongo }, { headers: cors });
   } catch (err: any) {
     return NextResponse.json(
       { error: err?.message || "Failed to log activity" },
-      { status: 500, headers: CORS_HEADERS }
+      { status: 500, headers: cors }
     );
   }
 }

@@ -46,6 +46,6 @@ extracted_booking_site/
 # Electron Desktop DMG Releases & Build Artifacts
 /dist/
 /releases/
-src/data/attendance-live.json
+src/data/*-live.json
 
 

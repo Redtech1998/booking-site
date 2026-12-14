@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { LeaveRequest } from "@/types";
 import fs from "fs";
 import path from "path";
+import { LeaveRequest } from "@/types";
 import { isMongoConfigured, fetchLeavesFromMongo, saveLeaveToMongo } from "@/lib/mongodb";
-import { isAuthorizedStudioRequest, unauthorizedStudioResponse } from "@/lib/studioAuth";
+import { getStudioCorsHeaders } from "@/lib/studioAuth";
+import { requireStudioPermission } from "@/lib/studioServerAuth";
 
 const DATA_FILE = path.join(process.cwd(), "src/data/leaves-live.json");
 const TMP_FILE = "/tmp/rse_leaves_live.json";
@@ -28,53 +29,68 @@ function saveLeaves(list: LeaveRequest[]) {
   }
 }
 
-const CORS_HEADERS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization",
-  "Cache-Control": "no-store, no-cache, must-revalidate",
-};
-
-export async function OPTIONS() {
-  return new NextResponse(null, { status: 200, headers: CORS_HEADERS });
+export async function OPTIONS(req: NextRequest) {
+  return new NextResponse(null, {
+    status: 200,
+    headers: getStudioCorsHeaders(req, "GET, POST, OPTIONS"),
+  });
 }
 
 export async function GET(req: NextRequest) {
-  if (!isAuthorizedStudioRequest(req)) return unauthorizedStudioResponse(CORS_HEADERS);
+  const cors = getStudioCorsHeaders(req, "GET, POST, OPTIONS");
+  const auth = await requireStudioPermission(req, undefined, cors);
+  if (!auth.ok) return auth.response;
+  const { actor } = auth;
+  const canViewAll = actor.isSuperAdmin || actor.perms.canManageStaffAndSalary || actor.perms.canViewAllBookings;
+
   if (isMongoConfigured()) {
     try {
       const mongoLeaves = await fetchLeavesFromMongo();
       if (mongoLeaves && Array.isArray(mongoLeaves)) {
         saveLeaves(mongoLeaves);
+        const out = canViewAll ? mongoLeaves : mongoLeaves.filter((l) => l.staffId === actor.staffId);
         return NextResponse.json(
-          { leaves: mongoLeaves, count: mongoLeaves.length, source: "mongodb" },
-          { headers: CORS_HEADERS }
+          { leaves: out, count: out.length, source: "mongodb" },
+          { headers: cors }
         );
       }
     } catch (_) {}
   }
 
   const local = loadStoredLeaves();
-  return NextResponse.json(
-    { leaves: local, count: local.length, source: "local" },
-    { headers: CORS_HEADERS }
-  );
+  const out = canViewAll ? local : local.filter((l) => l.staffId === actor.staffId);
+  return NextResponse.json({ leaves: out, count: out.length, source: "local" }, { headers: cors });
 }
 
 export async function POST(req: NextRequest) {
-  if (!isAuthorizedStudioRequest(req)) return unauthorizedStudioResponse(CORS_HEADERS);
+  const cors = getStudioCorsHeaders(req, "GET, POST, OPTIONS");
+  const auth = await requireStudioPermission(req, undefined, cors);
+  if (!auth.ok) return auth.response;
+  const { actor } = auth;
+
   try {
     const leave: LeaveRequest = await req.json();
     if (!leave || !leave.id || !leave.staffId) {
       return NextResponse.json(
         { error: "Invalid leave record. id and staffId required." },
-        { status: 400, headers: CORS_HEADERS }
+        { status: 400, headers: cors }
       );
+    }
+
+    const canManageLeaves = actor.isSuperAdmin || actor.perms.canManageStaffAndSalary;
+    if (!canManageLeaves) {
+      if (leave.staffId !== actor.staffId) {
+        return NextResponse.json({ error: "Cannot submit leave for another staff member." }, { status: 403, headers: cors });
+      }
+      // Prevent self-approval of leave requests
+      leave.status = "pending";
+      delete leave.reviewedAt;
+      delete leave.adminComment;
     }
 
     let savedToMongo = false;
     if (isMongoConfigured()) {
-      savedToMongo = await saveLeaveToMongo(leave);
+      savedToMongo = await saveLeaveToMongo(leave).catch(() => false);
     }
 
     const current = loadStoredLeaves();
@@ -85,12 +101,12 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json(
       { success: true, leave, savedToMongo },
-      { status: 200, headers: CORS_HEADERS }
+      { status: 200, headers: cors }
     );
   } catch (err: any) {
     return NextResponse.json(
       { error: err?.message || "Failed to save leave request" },
-      { status: 500, headers: CORS_HEADERS }
+      { status: 500, headers: cors }
     );
   }
 }

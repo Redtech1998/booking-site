@@ -24,14 +24,24 @@ module.exports = {
       },
       fontFamily: {
         sans: [
+          "var(--font-gujarati)",
+          "var(--font-inter)",
+          "Noto Sans Gujarati",
           "Kohinoor Gujarati",
           "Gujarati Sangam MN",
-          "Noto Sans Gujarati",
           "-apple-system",
           "BlinkMacSystemFont",
           "SF Pro Text",
-          "Inter",
           "sans-serif"
+        ],
+        mono: [
+          "var(--font-jetbrains-mono)",
+          "var(--font-gujarati)",
+          "JetBrains Mono",
+          "ui-monospace",
+          "SFMono-Regular",
+          "Menlo",
+          "monospace"
         ],
       },
       fontSize: {

@@ -1,7 +1,13 @@
 import type { Metadata } from "next";
 
 export const metadata: Metadata = {
-  title: "RSE | Studio OS",
+  title: "RSE | OS - Studio Production",
+  manifest: "/manifest-os.json",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "black-translucent",
+    title: "RSE OS",
+  },
   robots: {
     index: false,
     follow: false,
@@ -10,5 +16,5 @@ export const metadata: Metadata = {
 };
 
 export default function OsLayout({ children }: { children: React.ReactNode }) {
-  return <>{children}</>;
+  return <div lang="gu">{children}</div>;
 }

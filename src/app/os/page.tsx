@@ -2,6 +2,7 @@
 
 import React, { useState, useMemo, useEffect, useRef } from "react";
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import { useApp } from "@/context/AppContext";
 import { convertIndicDigitsToAscii } from "@/lib/phone";
 import { calculateRsePrice, parseDuration } from "@/lib/pricingCalculator";
@@ -11,13 +12,21 @@ import {
   isSameDayEditBooking,
   isSameDayEditServiceId,
 } from "@/data/servicesData";
-import MonthlyCalendarView from "@/components/os/MonthlyCalendarView";
-import ClientLedgerModal from "@/components/os/ClientLedgerModal";
-import AiAdvisorPanel from "@/components/os/AiAdvisorPanel";
-import ServicesMasterCard from "@/components/os/ServicesMasterCard";
-import CreateInvoiceModal from "@/components/os/CreateInvoiceModal";
-import TaxInvoiceModal from "@/components/os/TaxInvoiceModal";
-import ActivitySheetView from "@/components/os/ActivitySheetView";
+import {
+  getIstTodayString,
+  addDaysYmd,
+  isSlotSkippedForMissingData,
+  validateBookingSlotRange,
+} from "@/lib/slotCapacity";
+import { mergeAnnualFestivals } from "@/lib/annualFestivals";
+import {
+  buildClientStatusWhatsAppMessage,
+  buildSafeWhatsAppUrl,
+  getBookingPaymentSummary,
+  resolveClientLanguage,
+} from "@/lib/clientMessages";
+import { computeMonthlyPayrollSummary } from "@/lib/payroll";
+import SixPmClientUpdateBanner from "@/components/os/SixPmClientUpdateBanner";
 import SopChecklistCard from "@/components/os/SopChecklistCard";
 import EditorAiUpdateBar from "@/components/os/EditorAiUpdateBar";
 import { summarizeSopProgress } from "@/lib/sopWorkflow";
@@ -31,6 +40,7 @@ import {
 import {
   Booking,
   BookingStatus,
+  ClientLanguage,
   StaffMember,
   StaffPermissions,
   Client,
@@ -42,6 +52,15 @@ import {
   SopStep,
   SopTemplateKey,
 } from "@/types";
+
+const MonthlyCalendarView = dynamic(() => import("@/components/os/MonthlyCalendarView"), { ssr: false });
+const ClientLedgerModal = dynamic(() => import("@/components/os/ClientLedgerModal"), { ssr: false });
+const AiAdvisorPanel = dynamic(() => import("@/components/os/AiAdvisorPanel"), { ssr: false });
+const ServicesMasterCard = dynamic(() => import("@/components/os/ServicesMasterCard"), { ssr: false });
+const CreateInvoiceModal = dynamic(() => import("@/components/os/CreateInvoiceModal"), { ssr: false });
+const TaxInvoiceModal = dynamic(() => import("@/components/os/TaxInvoiceModal"), { ssr: false });
+const ActivitySheetView = dynamic(() => import("@/components/os/ActivitySheetView"), { ssr: false });
+const StageMoveWhatsAppModal = dynamic(() => import("@/components/os/StageMoveWhatsAppModal"), { ssr: false });
 import {
   Kanban,
   Calendar,
@@ -91,6 +110,10 @@ import {
   Volume2,
   VolumeX,
   History,
+  MoreHorizontal,
+  Globe,
+  SkipForward,
+  X,
 } from "lucide-react";
 
 // ─── RSE 8-Stage Production Kanban ──────────────────────────────────
@@ -189,6 +212,7 @@ export default function RseOsPage() {
     syncLiveBookings,
     isSyncing,
     addBooking,
+    addBookingSynced,
     updateBooking,
     deleteBooking,
     updateBookingStatus,
@@ -239,60 +263,31 @@ export default function RseOsPage() {
   // Editor Workload Filter State
   const [selectedEditorFilter, setSelectedEditorFilter] = useState<string | null>(null);
 
-  // Helper to generate professional 1-Click WhatsApp stage messages
+  // Helper to generate 1-Click language-aware WhatsApp stage messages (Gujarati for Gujarat, English outside Gujarat / Foreign)
   const getWhatsAppStageMessage = (
     booking: Booking,
     stageId?: string,
     includePricing = true
   ): string => {
-    const stage = stageId || booking.status;
-    const couple = booking.coupleNames || "પ્રોજેક્ટ";
-    const code = booking.code || "RSE";
-    const studio = booking.studioOrClient || "Studio";
-    const date = booking.deliveryDate || booking.slotDate || "";
-
-    switch (stage) {
-      case "new_deposit_pending":
-        return `નમસ્તે ${studio},\nઆપનું બુકિંગ સ્લોટ ${code} (${couple}) કન્ફર્મ થયેલ છે. ૫૦% એડવાન્સ જમા થયેલ છે.\n- RSE Post Production House, Gandhinagar`;
-      case "awaiting_footage":
-        if (booking.deliveryMethod === "courier") {
-          const ssdInfo = booking.ssdTrackingNumber
-            ? ` (કુરિયર: ${booking.ssdCourierCompany || "કુરિયર"}, ટ્રેકિંગ નં: ${booking.ssdTrackingNumber})`
-            : "";
-          return `નમસ્તે ${studio},\nઆપના પ્રોજેક્ટ ${code} (${couple}) ની હાર્ડડ્રાઇવ (SSD) અમને સ્ટુડિયો પર સુરક્ષિત મળી ગઈ છે.${ssdInfo}\nટૂંક સમયમાં એડિટિંગ શરૂ થશે.\n- RSE Post Production House`;
-        }
-        return `નમસ્તે ${studio},\nઆપના પ્રોજેક્ટ ${code} (${couple}) ની રૉ ફૂટેજ લિંક અમને મળી ગઈ છે.\nટૂંક સમયમાં એડિટિંગ શરૂ થશે.\n- RSE Post Production House`;
-      case "in_selection_cut":
-        return `નમસ્તે ${studio},\nઆપના પ્રોજેક્ટ ${code} (${couple}) નું Premiere Pro માં કલિંગ અને રફ કટ એડિટિંગ શરૂ થઈ ગયું છે.\nઅંદાજિત ડિલિવરી તારીખ: ${date}\n- RSE Post Production House`;
-      case "in_edit_polish":
-        return `નમસ્તે ${studio},\nઆપના પ્રોજેક્ટ ${code} (${couple}) નું સિનેમેટિક કલર ગ્રેડિંગ અને સાઉન્ડ એડિટિંગ ચાલુ છે.\n- RSE Post Production House`;
-      case "preview_sent":
-      case "in_client_review": {
-        const link = booking.frameIoLink || "Frame.io લિંક ટૂંક સમયમાં મોકલાશે";
-        return `નમસ્તે ${studio},\nઆપના પ્રોજેક્ટ ${code} (${couple}) નો રિવ્યુ કટ તૈયાર થઈ ગયો છે!\nઆ લિંક પરથી ચેક કરો અને આપનો પ્રતિભાવ જણાવો: ${link}\n- RSE Post Production House`;
-      }
-      case "in_revision": {
-        const round = booking.revisionRound ? ` (Revision Round #${booking.revisionRound})` : "";
-        return `નમસ્તે ${studio},\nઆપના જણાવેલા ફેરફારો${round} મુજબ પ્રોજેક્ટ ${code} (${couple}) માં સુધારા કરવાનું કામ ચાલુ છે.\n- RSE Post Production House`;
-      }
-      case "ready_for_final": {
-        const balance = booking.pricing?.finalAmount || 0;
-        const amtText = includePricing && balance > 0 ? ` (₹${balance.toLocaleString("en-IN")})` : "";
-        return `નમસ્તે ${studio},\nઆપનો પ્રોજેક્ટ ${code} (${couple}) ફાઇનલ માસ્ટર એક્સપોર્ટ રેડી છે!\nઆખરી ૫૦% પેમેન્ટ${amtText} જમા કરાવીને ફુલ ક્વોલિટી વિડીયો મેળવી શકો છો.\n- RSE Post Production House`;
-      }
-      case "delivered_done":
-        return `નમસ્તે ${studio},\nઆપનો પ્રોજેક્ટ ${code} (${couple}) સફળતાપૂર્વક ડિલિવર થઈ ગયો છે. RSE Post Production House સાથે કામ કરવા બદલ આભાર! 🙏\n- RSE Post Production House`;
-      default:
-        return `નમસ્તે ${studio},\nપ્રોજેક્ટ ${code} (${couple}) અંગે RSE Post Production House તરફથી સંપર્ક કરવામાં આવે છે.`;
-    }
+    const matchedClient = findClientByPhone(booking.phone);
+    const effectiveBooking = stageId ? { ...booking, status: stageId as BookingStatus } : booking;
+    return buildClientStatusWhatsAppMessage(effectiveBooking, {
+      includeFinancials: includePricing,
+      client: matchedClient,
+    });
   };
 
   const getWhatsAppWorkLinkMessage = (booking: Booking, customLink?: string): string => {
+    const matchedClient = findClientByPhone(booking.phone);
+    const lang = resolveClientLanguage(booking, matchedClient);
     const studio = booking.studioOrClient || booking.coupleNames || "Client";
-    const couple = booking.coupleNames || "પ્રોજેક્ટ";
+    const couple = booking.coupleNames || "Project";
     const code = booking.code || "RSE";
     const link = customLink || booking.frameIoLink || booking.onlineDriveLink || booking.rawLink || "";
     if (link) {
+      if (lang === "en") {
+        return `Namaste ${studio},\n\nYour project *${code}* (${couple}) preview/work link is ready!\n\n🔗 Work Link:\n${link}\n\nPlease review and share your feedback.\n- RSE | Post Production House`;
+      }
       return `નમસ્તે ${studio} 🙏\n\nઆપના પ્રોજેક્ટ *${code}* (${couple}) નું કામ / પ્રિવ્યૂ તૈયાર છે!\n\n🔗 કામની લિંક:\n${link}\n\nકૃપા કરીને ચેક કરી આપનો પ્રતિભાવ જણાવશો.\n- RSE Post Production House`;
     }
     return getWhatsAppStageMessage(booking, undefined, false);
@@ -379,14 +374,75 @@ export default function RseOsPage() {
     } catch {}
   }, []);
 
-  const getWhatsAppUrl = (phoneStr: string, message: string): string => {
-    const cleanPhone = convertIndicDigitsToAscii(phoneStr || "").replace(/\D/g, "");
-    const waPhone = cleanPhone.startsWith("91")
-      ? cleanPhone
-      : cleanPhone.length === 10
-      ? `91${cleanPhone}`
-      : cleanPhone;
-    return `https://wa.me/${waPhone}?text=${encodeURIComponent(message)}`;
+  const getWhatsAppUrl = (
+    phoneStr: string,
+    message: string,
+    region: "indian" | "foreign" = "indian"
+  ): string => {
+    return buildSafeWhatsAppUrl(phoneStr, message, region);
+  };
+
+  const logWhatsAppProgress = (
+    booking: Booking,
+    message: string,
+    langOverride?: ClientLanguage
+  ) => {
+    if (langOverride && booking.clientLanguage !== langOverride) {
+      updateBooking({ ...booking, clientLanguage: langOverride });
+    }
+    sendFootageReminder(booking.id, "whatsapp");
+    logActivity({
+      type: "whatsapp_sent",
+      bookingId: booking.id,
+      bookingCode: booking.code,
+      clientName: booking.coupleNames,
+      studioName: booking.studioOrClient,
+      title: `WhatsApp અપડેટ મોકલાયો (${booking.code})`,
+      detail: message.slice(0, 120),
+    });
+    setSyncNotice(`✓ ${booking.coupleNames} માટે WhatsApp સ્ટેટસ અપડેટ લૉગ થઈ ગયો!`);
+    setTimeout(() => setSyncNotice(null), 3500);
+  };
+
+  const handleSkipSlotToDataWaiting = (booking: Booking) => {
+    const todayIst = getIstTodayString();
+    const msg = buildClientStatusWhatsAppMessage(
+      { ...booking, status: "awaiting_footage", footageSkippedAt: new Date().toISOString() },
+      { includeFinancials: false, client: findClientByPhone(booking.phone), todayIst }
+    );
+    const updated: Booking = {
+      ...booking,
+      status: "awaiting_footage",
+      footageSkippedAt: new Date().toISOString(),
+      footageSkippedCount: (booking.footageSkippedCount || 0) + 1,
+      reminderHistory: [
+        ...(booking.reminderHistory || []),
+        {
+          timestamp: `${todayIst}T18:00:00+05:30`,
+          channel: "whatsapp",
+          message: `Slot skipped to Data Waiting · ${msg.slice(0, 80)}`,
+        },
+      ],
+    };
+    updateBooking(updated);
+    if (selectedBookingForDetails?.id === booking.id) {
+      setSelectedBookingForDetails(updated);
+    }
+    logActivity({
+      type: "status_changed",
+      bookingId: booking.id,
+      bookingCode: booking.code,
+      clientName: booking.coupleNames,
+      studioName: booking.studioOrClient,
+      title: `સ્લોટ સ્કીપ → ડેટા વેઇટિંગ (${booking.code})`,
+      detail: `${booking.slotDate} ના ફૂટેજ ન આવતા સીટ ખાલી કરી અને ક્લાયન્ટને જાણ કરી.`,
+    });
+    const url = buildSafeWhatsAppUrl(booking.phone, msg, booking.region);
+    if (booking.phone && typeof window !== "undefined") {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+    setSyncNotice(`⚠️ ${booking.code} ને ડેટા વેઇટિંગમાં ખસેડી આજનો સ્લોટ ફ્રી કર્યો!`);
+    setTimeout(() => setSyncNotice(null), 4000);
   };
 
   // Login form state
@@ -441,20 +497,32 @@ export default function RseOsPage() {
   // "tasks" | "punch" | "leave" | "salary"
   const [employeeTab, setEmployeeTab] = useState<"tasks" | "punch" | "leave" | "salary">("tasks");
 
-  // Drag and Drop State
+  // Drag and Drop & Live Stage-Move WhatsApp Prompt State
   const [draggedBookingId, setDraggedBookingId] = useState<string | null>(null);
   const [dragOverStageId, setDragOverStageId] = useState<string | null>(null);
+  const [autoWaPromptOnMove, setAutoWaPromptOnMove] = useState<boolean>(true);
+  const [pendingStageWhatsApp, setPendingStageWhatsApp] = useState<{
+    booking: Booking;
+    previousStatus?: BookingStatus;
+  } | null>(null);
 
-  // Date badge helper function
-  const getDateStatus = (slotDateStr: string, deliveryDateStr: string) => {
-    const today = new Date().toISOString().split('T')[0];
-    const tomorrow = new Date(Date.now() + 86400000).toISOString().split('T')[0];
-    
+  useEffect(() => {
+    try {
+      const savedPref = localStorage.getItem("rse_auto_wa_on_move");
+      if (savedPref === "false") setAutoWaPromptOnMove(false);
+    } catch {}
+  }, []);
+
+  // Date badge helper function (Strictly IST)
+  const getDateStatus = (slotDateStr: string, _deliveryDateStr: string) => {
+    const today = getIstTodayString();
+    const tomorrow = addDaysYmd(today, 1);
+
     if (slotDateStr === today) {
-      return { label: '🔴 આજે સ્લોટ (Today)', badge: 'bg-red-100 text-red-900 border-red-300 font-bold' };
+      return { label: "🔴 આજે સ્લોટ (Today)", badge: "bg-red-100 text-red-900 border-red-300 font-bold" };
     }
     if (slotDateStr === tomorrow) {
-      return { label: '🟠 આવતીકાલે (Tomorrow)', badge: 'bg-amber-100 text-amber-900 border-amber-300 font-bold' };
+      return { label: "🟠 આવતીકાલે (Tomorrow)", badge: "bg-amber-100 text-amber-900 border-amber-300 font-bold" };
     }
     if (slotDateStr < today) {
       return { label: `⚠️ પાછલી તારીખ: ${slotDateStr}`, badge: "bg-red-50 text-red-800 border-red-200 font-bold" };
@@ -462,8 +530,15 @@ export default function RseOsPage() {
     return { label: `🗓️ સ્લોટ: ${slotDateStr}`, badge: "bg-[#F8F7F4] text-[#1C1C1E] border-[#E5E5EA]" };
   };
 
-  // Modals
+  // Modals & Quick Slot validation states
   const [showNewBookingModal, setShowNewBookingModal] = useState(false);
+  const [formClientLanguage, setFormClientLanguage] = useState<"auto" | ClientLanguage>("auto");
+  const [bookingModalError, setBookingModalError] = useState<string | null>(null);
+  const [bookingConflictList, setBookingConflictList] = useState<
+    { code: string; coupleNames: string }[]
+  >([]);
+  const [forceSdeOverride, setForceSdeOverride] = useState(false);
+  const [showMobileMoreSheet, setShowMobileMoreSheet] = useState(false);
   const [showAddStaffModal, setShowAddStaffModal] = useState(false);
   const [showLeaveApplyModal, setShowLeaveApplyModal] = useState(false);
   const [selectedBookingForDetails, setSelectedBookingForDetails] = useState<Booking | null>(null);
@@ -681,13 +756,9 @@ export default function RseOsPage() {
     }
   };
 
-  // Helper: Open Quick Booking modal with current date & auto-calculated delivery
+  // Helper: Open Quick Booking modal with current IST date & auto-calculated delivery
   const openNewBookingModal = () => {
-    const now = new Date();
-    const y = now.getFullYear();
-    const m = String(now.getMonth() + 1).padStart(2, "0");
-    const d = String(now.getDate()).padStart(2, "0");
-    const todayStr = `${y}-${m}-${d}`;
+    const todayStr = getIstTodayString();
     const indianFirst = services.find((s) => s.region === "indian");
 
     setFormCouple("");
@@ -695,6 +766,10 @@ export default function RseOsPage() {
     setFormPhone("");
     setFormEmail("");
     setFormRegion("indian");
+    setFormClientLanguage("auto");
+    setBookingModalError(null);
+    setBookingConflictList([]);
+    setForceSdeOverride(false);
     setFormSlotDate(todayStr);
     if (indianFirst) {
       applyPackageSelection(indianFirst.name, "indian", todayStr, formDeliveryMethod);
@@ -720,6 +795,10 @@ export default function RseOsPage() {
     setFormPhone("");
     setFormEmail("");
     setFormRegion("indian");
+    setFormClientLanguage("auto");
+    setBookingModalError(null);
+    setBookingConflictList([]);
+    setForceSdeOverride(false);
     setFormSlotDate(dateStr);
     if (indianFirst) {
       applyPackageSelection(indianFirst.name, "indian", dateStr, formDeliveryMethod);
@@ -736,11 +815,7 @@ export default function RseOsPage() {
 
   // Helper: Repeat Slot for existing Client (pre-fills Studio, Phone, Email, Region while keeping independent dated slot)
   const openNewBookingForClient = (client: Client) => {
-    const now = new Date();
-    const y = now.getFullYear();
-    const m = String(now.getMonth() + 1).padStart(2, "0");
-    const d = String(now.getDate()).padStart(2, "0");
-    const todayStr = `${y}-${m}-${d}`;
+    const todayStr = getIstTodayString();
     const targetRegion: "indian" | "foreign" = client.region === "foreign" ? "foreign" : "indian";
     const firstPkg = services.find((s) => s.region === targetRegion && !s.isFreeDemo) || services.find((s) => s.region === targetRegion);
 
@@ -749,6 +824,10 @@ export default function RseOsPage() {
     setFormPhone(client.phone || "");
     setFormEmail(client.email || "");
     setFormRegion(targetRegion);
+    setFormClientLanguage(targetRegion === "foreign" ? "en" : "auto");
+    setBookingModalError(null);
+    setBookingConflictList([]);
+    setForceSdeOverride(false);
     setFormSlotDate(todayStr);
     if (firstPkg) {
       applyPackageSelection(firstPkg.name, targetRegion, todayStr, formDeliveryMethod);
@@ -958,10 +1037,13 @@ export default function RseOsPage() {
     setShowLeaveApplyModal(false);
   };
 
-  // Add Booking Submit (with double-click & Same Day Edit exclusivity guard)
-  const handleCreateBooking = (e: React.FormEvent) => {
+  // Add Booking Submit (with unified multi-day range & Same Day Edit validation + server code sync)
+  const handleCreateBooking = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmittingBooking || !formCouple.trim()) return;
+
+    setBookingModalError(null);
+    setBookingConflictList([]);
 
     const matchedService = services.find(
       (s) => s.region === formRegion && s.name === formPackage
@@ -969,34 +1051,58 @@ export default function RseOsPage() {
     const isSdeRequest =
       isSameDayEditServiceId(matchedService?.id) ||
       formPackage.toLowerCase().includes("same day edit");
-    const activeOnDate = bookings.filter(
-      (b) =>
-        b.slotDate === formSlotDate &&
-        b.status !== "delivered_done" &&
-        b.status !== "preview_sent" &&
-        b.status !== "in_client_review"
-    );
-    const hasExistingSde = activeOnDate.some((b) => isSameDayEditBooking(b));
-    if (hasExistingSde || (isSdeRequest && activeOnDate.length > 0)) {
-      setSyncNotice(
-        hasExistingSde
-          ? `⚠️ ${formSlotDate} તારીખે Same Day Edit બુક છે — આ દિવસે અન્ય કોઈ કામ લઈ શકાય નહીં.`
-          : `⚠️ ${formSlotDate} તારીખે પહેલેથી અન્ય સ્લોટ બુક છે; Same Day Edit માટે સંપૂર્ણ ખાલી દિવસ પસંદ કરો.`
+    const durationDays = isSdeRequest ? 1 : matchedService?.editorDays || 3;
+
+    const rangeCheck = validateBookingSlotRange({
+      slotDate: formSlotDate,
+      editorDays: durationDays,
+      isSdeRequest,
+      bookings,
+      holidays,
+    });
+
+    if (!rangeCheck.available && !forceSdeOverride) {
+      setBookingModalError(rangeCheck.reason);
+      setBookingConflictList(
+        rangeCheck.conflictingBookings.map((c) => ({
+          code: c.code,
+          coupleNames: c.coupleNames,
+        }))
       );
-      setTimeout(() => setSyncNotice(null), 5000);
       return;
     }
 
     setIsSubmittingBooking(true);
 
     const totalAmt = Number(formPrice) || 0;
-    const advance = Number(formAdvanceAmount) || Math.round(totalAmt / 2);
+    const rawAdv = Number(formAdvanceAmount);
+    const advance =
+      Number.isFinite(rawAdv) && String(formAdvanceAmount).trim() !== ""
+        ? Math.max(0, rawAdv)
+        : Math.round(totalAmt / 2);
     const finalAmt = Math.max(0, totalAmt - advance);
 
-    const created = addBooking({
+    const initialPayments =
+      formAdvancePaid && advance > 0
+        ? [
+            {
+              id: `pay_init_${Date.now()}`,
+              date: getIstTodayString(),
+              amount: advance,
+              mode: "Advance",
+              type: "advance" as const,
+              note: "Booking Advance",
+            },
+          ]
+        : [];
+
+    const bookingPayload: Omit<Booking, "id" | "code" | "createdAt"> & {
+      forceSdeOverride?: boolean;
+    } = {
       source: "manual",
       region: formRegion,
       customerType: "existing",
+      clientLanguage: formClientLanguage === "auto" ? undefined : formClientLanguage,
       coupleNames: formCouple.trim(),
       studioOrClient: formStudio.trim() || "ડાયરેક્ટ ક્લાયન્ટ",
       phone: formPhone.trim(),
@@ -1006,7 +1112,7 @@ export default function RseOsPage() {
       deliveryDate: formDeliveryDate,
       serviceId: matchedService?.id || "manual_custom",
       packageType: formPackage,
-      editorDays: matchedService?.editorDays || 3,
+      editorDays: durationDays,
       clientDays: formClientDays ?? matchedService?.clientDays ?? 5,
       deliveryMethod: formDeliveryMethod,
       rawLink: formRawLink.trim() || "https://drive.google.com/sample",
@@ -1019,75 +1125,89 @@ export default function RseOsPage() {
         advancePaid: formAdvancePaid,
         finalPaid: false,
         currency: formRegion === "foreign" ? "USD" : "INR",
+        payments: initialPayments,
       },
       status: formAdvancePaid ? "awaiting_footage" : "new_deposit_pending",
-    });
+      ...(forceSdeOverride && isSuperAdmin ? { forceSdeOverride: true } : {}),
+    };
 
-    // Dispatch Zoho confirmation email if client email provided
-    if (formEmail.trim()) {
-      fetch("/api/send-confirmation", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          type: "confirmation",
-          bookingCode: created.code,
-          clientEmail: formEmail.trim(),
-          clientName: created.coupleNames,
-          studioName: created.studioOrClient,
-          phone: created.phone,
-          slotDate: created.slotDate,
-          deliveryDate: created.deliveryDate,
-          clientDays: created.clientDays,
-          packageName: created.packageType,
-          region: created.region,
-          pricing: created.pricing,
-          deliveryMethod: created.deliveryMethod,
-          rawLink: created.rawLink,
-          notes: created.notes,
-        }),
-      }).catch(() => {});
+    try {
+      const created = await addBookingSynced(bookingPayload);
+      syncLiveBookings().catch(() => {});
+
+      // Dispatch Zoho confirmation email if client email provided
+      if (formEmail.trim()) {
+        fetch("/api/send-confirmation", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            type: "confirmation",
+            bookingCode: created.code,
+            clientEmail: formEmail.trim(),
+            clientName: created.coupleNames,
+            studioName: created.studioOrClient,
+            phone: created.phone,
+            slotDate: created.slotDate,
+            deliveryDate: created.deliveryDate,
+            clientDays: created.clientDays,
+            packageName: created.packageType,
+            region: created.region,
+            pricing: created.pricing,
+            deliveryMethod: created.deliveryMethod,
+            rawLink: created.rawLink,
+            notes: created.notes,
+          }),
+        }).catch(() => {});
+      }
+
+      // Dispatch Zoho assignment email if editor assigned at creation
+      const assignedStaffObj = formAssignedTo
+        ? staff.find((s) => s.id === formAssignedTo)
+        : undefined;
+      if (assignedStaffObj?.email) {
+        fetch("/api/send-confirmation", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            type: "task_assigned",
+            clientEmail: assignedStaffObj.email,
+            editorEmail: assignedStaffObj.email,
+            editorName: assignedStaffObj.name,
+            bookingCode: created.code,
+            clientName: created.coupleNames,
+            studioName: created.studioOrClient,
+            packageName: created.packageType,
+            slotDate: created.slotDate,
+            deliveryDate: created.deliveryDate,
+            rawLink: created.rawLink,
+            notes: created.notes,
+          }),
+        }).catch(() => {});
+      }
+
+      setFormCouple("");
+      setFormStudio("");
+      setFormPhone("");
+      setFormEmail("");
+      setFormRawLink("");
+      setFormNotes("");
+      setFormAssignedTo("");
+      setForceSdeOverride(false);
+      setBookingModalError(null);
+      setBookingConflictList([]);
+      setShowNewBookingModal(false);
+      setSyncNotice(
+        assignedStaffObj?.email
+          ? `✓ ${created.code} સેવ થયો અને ${assignedStaffObj.name.split(" ")[0]} ને ઈમેઈલ મોકલાયો!`
+          : `✓ સ્લોટ ${created.code} ઉમેરાયો અને ક્લાયન્ટ ડિરેક્ટરી સિંક થઈ!`
+      );
+      setTimeout(() => setSyncNotice(null), 3500);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "સ્લોટ સેવ કરવામાં એરર આવ્યો.";
+      setBookingModalError(msg);
+    } finally {
+      setIsSubmittingBooking(false);
     }
-
-    // Dispatch Zoho assignment email if editor assigned at creation
-    const assignedStaffObj = formAssignedTo
-      ? staff.find((s) => s.id === formAssignedTo)
-      : undefined;
-    if (assignedStaffObj?.email) {
-      fetch("/api/send-confirmation", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          type: "task_assigned",
-          clientEmail: assignedStaffObj.email,
-          editorEmail: assignedStaffObj.email,
-          editorName: assignedStaffObj.name,
-          bookingCode: created.code,
-          clientName: created.coupleNames,
-          studioName: created.studioOrClient,
-          packageName: created.packageType,
-          slotDate: created.slotDate,
-          deliveryDate: created.deliveryDate,
-          rawLink: created.rawLink,
-          notes: created.notes,
-        }),
-      }).catch(() => {});
-    }
-
-    setFormCouple("");
-    setFormStudio("");
-    setFormPhone("");
-    setFormEmail("");
-    setFormRawLink("");
-    setFormNotes("");
-    setFormAssignedTo("");
-    setShowNewBookingModal(false);
-    setSyncNotice(
-      assignedStaffObj?.email
-        ? `✓ સ્લોટ સેવ થયો અને ${assignedStaffObj.name.split(" ")[0]} ને ઈમેઈલ મોકલાયો!`
-        : "✓ નવો સ્લોટ ઉમેરાયો અને ક્લાયન્ટ ડિરેક્ટરી સિંક થઈ!"
-    );
-    setTimeout(() => setSyncNotice(null), 3500);
-    setTimeout(() => setIsSubmittingBooking(false), 500);
   };
 
   // Active User Effective Permissions (Computed safely)
@@ -1139,19 +1259,16 @@ export default function RseOsPage() {
     }).length;
   }, [activities, currentUser, currentPerms.canViewAllBookings, lastSeenNotifIso]);
 
-  // Current IST Year-Month ("YYYY-MM") for isolating editor workload strictly to current month
-  const currentMonthYm = useMemo(() => {
-    try {
-      return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }).slice(0, 7);
-    } catch {
-      return new Date().toISOString().slice(0, 7);
-    }
-  }, []);
+  // Current IST Date & Year-Month ("YYYY-MM") for isolating editor workload strictly to current month + 3-day prep lookahead
+  const todayIstStr = getIstTodayString();
+  const currentMonthYm = todayIstStr.slice(0, 7);
 
   const isCurrentOrPastMonthTask = (b: Booking): boolean => {
-    const ym = (b.slotDate || b.eventDate || "").slice(0, 7);
+    const slotYmd = b.slotDate || b.eventDate || "";
+    const ym = slotYmd.slice(0, 7);
     if (!ym) return true;
-    return ym <= currentMonthYm;
+    const lookaheadLimit = addDaysYmd(todayIstStr, 3);
+    return ym <= currentMonthYm || slotYmd <= lookaheadLimit;
   };
 
   // Filtered Bookings for Workspace (Respects canViewAllBookings + current-month editor isolation!)
@@ -1182,8 +1299,8 @@ export default function RseOsPage() {
 
   // Filtered Bookings for Complete Register View (Respects canViewAllBookings + current-month editor isolation!)
   const filteredCalendarBookings = useMemo(() => {
-    const today = new Date().toISOString().split("T")[0];
-    const tomorrow = new Date(Date.now() + 86400000).toISOString().split("T")[0];
+    const today = getIstTodayString();
+    const tomorrow = addDaysYmd(today, 1);
 
     return bookings
       .filter((b) => {
@@ -1227,13 +1344,18 @@ export default function RseOsPage() {
       .sort((a, b) => new Date(a.slotDate || 0).getTime() - new Date(b.slotDate || 0).getTime());
   }, [bookings, searchQuery, bookingStatusFilter, currentPerms.canViewAllBookings, currentPerms.canViewClientContacts, currentUser, currentMonthYm]);
 
-  // Employee tasks hook: strictly current month & carry-overs; future-month advance tasks unlock next month
+  // Employee tasks hook: active current-month/carry-overs + current month delivered history; hides archived prior-month completed jobs
   const myTasks = useMemo(() => {
     if (!currentUser) return [];
     return bookings
-      .filter((b) => b.assignedTo === currentUser.id && isCurrentOrPastMonthTask(b))
+      .filter(
+        (b) =>
+          b.assignedTo === currentUser.id &&
+          isCurrentOrPastMonthTask(b) &&
+          (b.status !== "delivered_done" || (b.slotDate || "").slice(0, 7) === currentMonthYm)
+      )
       .sort((a, b) => new Date(a.deliveryDate || 0).getTime() - new Date(b.deliveryDate || 0).getTime());
-  }, [bookings, currentUser?.id, currentMonthYm]);
+  }, [bookings, currentUser?.id, currentMonthYm, todayIstStr]);
 
   const myAdvanceFutureTasksCount = useMemo(() => {
     if (!currentUser) return 0;
@@ -1242,17 +1364,19 @@ export default function RseOsPage() {
     ).length;
   }, [bookings, currentUser?.id, currentMonthYm]);
 
-  // Download System Backup (JSON)
+  // Download System Backup (JSON — includes full invoices & activity history)
   const handleDownloadBackup = () => {
     const backupData = {
       exportedAt: new Date().toISOString(),
       studio: "RSE Post Production House, Gandhinagar",
-      version: "Apple Edition 2.0",
+      version: "Apple Edition 2.1",
       staff,
       attendance,
       leaveRequests,
       bookings,
       clients,
+      invoices,
+      activities,
       services,
       holidays,
     };
@@ -1262,7 +1386,7 @@ export default function RseOsPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `RSE_OS_Backup_${new Date().toISOString().split("T")[0]}.json`;
+    a.download = `RSE_OS_Backup_${getIstTodayString()}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -1536,6 +1660,16 @@ export default function RseOsPage() {
     if (selectedBookingForDetails?.id === booking.id) {
       setSelectedBookingForDetails(updated);
     }
+    if (suggestedStatus && suggestedStatus !== booking.status) {
+      const pay = getBookingPaymentSummary(updated);
+      if (autoWaPromptOnMove && currentPerms.canViewClientContacts) {
+        setPendingStageWhatsApp({ booking: updated, previousStatus: booking.status });
+        if (soundEnabled) playStudioNotificationSound("link");
+      } else if (!currentPerms.canViewClientContacts && pay.hasUnpaidAdvance) {
+        setSyncNotice("⚠️ નોંધ: આ પ્રોજેક્ટનું 50% એડવાન્સ પેમેન્ટ બાકી છે — સ્ટુડિયો મેનેજરને જાણ કરો.");
+        setTimeout(() => setSyncNotice(null), 5000);
+      }
+    }
     logActivity({
       type: isStuckAlert
         ? "revision_logged"
@@ -1560,6 +1694,38 @@ export default function RseOsPage() {
         : `✓ SOP અપડેટ સેવ થયું (${booking.code})`
     );
     setTimeout(() => setSyncNotice(null), 4000);
+  };
+
+  const handleMoveProjectStage = (bookingId: string, nextStatus: BookingStatus) => {
+    const prevBooking = bookings.find((b) => b.id === bookingId);
+    updateBookingStatus(bookingId, nextStatus);
+    if (!prevBooking || prevBooking.status === nextStatus) return;
+
+    const movedBooking: Booking = { ...prevBooking, status: nextStatus };
+    if (selectedBookingForDetails?.id === bookingId) {
+      setSelectedBookingForDetails(movedBooking);
+    }
+
+    const pay = getBookingPaymentSummary(movedBooking);
+    const isStartingWork =
+      nextStatus === "in_selection_cut" ||
+      nextStatus === "in_edit_polish" ||
+      nextStatus === "in_revision";
+
+    if (autoWaPromptOnMove && currentPerms.canViewClientContacts) {
+      setPendingStageWhatsApp({
+        booking: movedBooking,
+        previousStatus: prevBooking.status,
+      });
+      if (soundEnabled) {
+        playStudioNotificationSound("link");
+      }
+    } else if (isStartingWork && pay.hasUnpaidAdvance) {
+      setSyncNotice(
+        `⚠️ ${movedBooking.code}: કામ શરૂ થયું પરંતુ એડવાન્સ પેમેન્ટ બાકી છે!`
+      );
+      setTimeout(() => setSyncNotice(null), 5000);
+    }
   };
 
   // Ensure active tab is permitted for current user
@@ -1625,14 +1791,6 @@ export default function RseOsPage() {
 
   return (
     <div className="min-h-screen bg-[#FAF9F6] text-[#1C1C1E] flex flex-col font-sans">
-      <head>
-        <title>RSE | OS - Studio Production</title>
-        <link rel="manifest" href="/manifest-os.json" />
-        <meta name="apple-mobile-web-app-capable" content="yes" />
-        <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-        <meta name="apple-mobile-web-app-title" content="RSE OS" />
-        <link rel="apple-touch-icon" href="/rse-logo.png" />
-      </head>
 
       {/* Toast Notice for Live Cloud Sync */}
       {syncNotice && (
@@ -2214,6 +2372,18 @@ export default function RseOsPage() {
               {/* ── TAB 2: 8-STAGE KANBAN ── */}
               {effectiveAdminTab === "kanban" && (
                 <div className="space-y-3">
+                  {/* Daily 6:00 PM IST Client Progress WhatsApp Reminder */}
+                  <SixPmClientUpdateBanner
+                    bookings={bookings}
+                    clients={clients}
+                    currentUserId={currentUser.id}
+                    currentUserName={currentUser.name}
+                    canViewClientContacts={currentPerms.canViewClientContacts}
+                    canViewPricingAndInvoices={currentPerms.canViewPricingAndInvoices}
+                    onLogWhatsAppUpdate={logWhatsAppProgress}
+                    onToggleLanguage={(b, nextLang) => updateBooking({ ...b, clientLanguage: nextLang })}
+                  />
+
                   {/* Sleek Studio Pulse Strip (Replaces cluttered 4 hero boxes + extra rows) */}
                   <div className="bg-white rounded-2xl border border-[#E4E1DA] px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
                     <div className="flex flex-wrap items-center gap-4 sm:gap-6">
@@ -2330,6 +2500,29 @@ export default function RseOsPage() {
                       </button>
                     </div>
 
+                    {currentPerms.canViewClientContacts && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAutoWaPromptOnMove((prev) => {
+                            const next = !prev;
+                            try {
+                              localStorage.setItem("rse_auto_wa_on_move", String(next));
+                            } catch {}
+                            return next;
+                          });
+                        }}
+                        title="કાર્ડ સ્ટેજ મૂવ કરતા જ WhatsApp અપડેટ પૉપઅપ ચાલુ/બંધ કરો"
+                        className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                          autoWaPromptOnMove
+                            ? "bg-emerald-50 border-emerald-300 text-emerald-900"
+                            : "bg-white border-[#E4E1DA] text-[#6E6E73]"
+                        }`}
+                      >
+                        {autoWaPromptOnMove ? "📲 મૂવ→WA: ON" : "📲 મૂવ→WA: OFF"}
+                      </button>
+                    )}
+
                     {currentPerms.canViewAllBookings && (
                       <div className="flex items-center space-x-1.5 overflow-x-auto scrollbar-none">
                         <span className="text-[11px] font-semibold text-[#6E6E73] mr-1 hidden lg:inline">
@@ -2436,12 +2629,12 @@ export default function RseOsPage() {
                         e.preventDefault();
                         const droppedId = e.dataTransfer.getData("text/plain") || draggedBookingId;
                         if (droppedId) {
-                          updateBookingStatus(droppedId, stage.id);
+                          handleMoveProjectStage(droppedId, stage.id);
                         }
                         setDragOverStageId(null);
                         setDraggedBookingId(null);
                       }}
-                      className={`rounded-2xl border transition-all duration-150 p-3 space-y-2.5 min-w-[290px] max-w-[290px] h-[calc(100vh-250px)] min-h-[420px] flex flex-col shrink-0 ${
+                      className={`rounded-2xl border transition-all duration-150 p-3 space-y-2.5 min-w-[290px] max-w-[290px] h-[440px] lg:h-[calc(100vh-330px)] min-h-[380px] flex flex-col shrink-0 ${
                         isColumnActiveTarget
                           ? "bg-[#6B2E4C]/10 border-2 border-dashed border-[#6B2E4C] shadow-lg scale-[1.01]"
                           : "bg-[#EFEFEA]/80 border-[#E5E5EA]"
@@ -2519,7 +2712,7 @@ export default function RseOsPage() {
                                     {/* Revision Pill */}
                                     {item.revisionRound && item.revisionRound > 0 ? (
                                       <span
-                                        className={`px-1.5 py-0.2 rounded-md text-2xs font-bold border ${
+                                        className={`px-1.5 py-0.5 rounded-md text-2xs font-bold border ${
                                           item.revisionRound === 1
                                             ? "bg-amber-50 text-amber-800 border-amber-200"
                                             : item.revisionRound === 2
@@ -2531,7 +2724,7 @@ export default function RseOsPage() {
                                         🔄 Rev {item.revisionRound}
                                       </span>
                                     ) : (
-                                      <span className="px-1.5 py-0.2 rounded-md bg-[#F2F2F7] text-[#8E8E93] text-2xs font-mono font-semibold">
+                                      <span className="px-1.5 py-0.5 rounded-md bg-[#F2F2F7] text-[#8E8E93] text-2xs font-mono font-semibold">
                                         v1
                                       </span>
                                     )}
@@ -2541,7 +2734,7 @@ export default function RseOsPage() {
                                     {/* SSD Physical Status Badge (if courier) */}
                                     {item.deliveryMethod === "courier" && (
                                       <span
-                                        className={`px-1.5 py-0.2 rounded-md text-2xs font-bold flex items-center border ${
+                                        className={`px-1.5 py-0.5 rounded-md text-2xs font-bold flex items-center border ${
                                           item.ssdStatus === "received"
                                             ? "bg-emerald-50 text-emerald-800 border-emerald-200"
                                             : item.ssdStatus === "in_transit"
@@ -2591,11 +2784,11 @@ export default function RseOsPage() {
                                         <span>લાભ પાંચમ (15% OFF)</span>
                                       </span>
                                       {item.pricing?.advancePaid ? (
-                                        <span className="font-mono text-2xs font-extrabold text-emerald-800 bg-emerald-100 px-1.5 py-0.2 rounded-md border border-emerald-300">
+                                        <span className="font-mono text-2xs font-extrabold text-emerald-800 bg-emerald-100 px-1.5 py-0.5 rounded-md border border-emerald-300">
                                           ✓ કન્ફર્મ
                                         </span>
                                       ) : (
-                                        <span className="font-mono text-2xs font-extrabold text-red-800 bg-red-100 px-1.5 py-0.2 rounded-md border border-red-300">
+                                        <span className="font-mono text-2xs font-extrabold text-red-800 bg-red-100 px-1.5 py-0.5 rounded-md border border-red-300">
                                           ⚠️ પેમેન્ટ બાકી
                                         </span>
                                       )}
@@ -2609,6 +2802,10 @@ export default function RseOsPage() {
                                           e.stopPropagation();
                                           updateBooking({
                                             ...item,
+                                            status:
+                                              item.status === "new_deposit_pending"
+                                                ? "awaiting_footage"
+                                                : item.status,
                                             pricing: {
                                               ...item.pricing,
                                               advancePaid: true,
@@ -2633,16 +2830,45 @@ export default function RseOsPage() {
                                   <p className="text-2xs text-[#8E8E93] truncate">{item.studioOrClient}</p>
                                 </div>
 
-                                {/* Delivery Target Date with Status Badge */}
-                                <div className="flex items-center justify-between text-2xs pt-0.5">
+                                {/* Delivery Target Date with Status Badge + Data-Waiting Auto Skip */}
+                                <div className="flex items-center justify-between text-2xs pt-0.5 gap-1">
                                   <div className="flex items-center space-x-1 text-[#8E8E93]">
                                     <span>📅</span>
                                     <span className="font-mono font-bold text-[#1C1C1E]">{item.deliveryDate}</span>
                                   </div>
-                                  <span className={`px-2 py-0.5 rounded-md border text-2xs font-semibold ${dateInfo.badge}`}>
-                                    {dateInfo.label}
-                                  </span>
+                                  {isSlotSkippedForMissingData(item, todayIstStr) ? (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleSkipSlotToDataWaiting(item);
+                                      }}
+                                      title="ફૂટેજ ન આવતા સ્લોટ સ્કીપ → ડેટા વેઇટિંગમાં નાખી ક્લાયન્ટને WA રિમાઇન્ડર મોકલો"
+                                      className="px-2 py-0.5 rounded-md border border-amber-400 bg-amber-100 hover:bg-amber-200 text-amber-950 text-2xs font-bold flex items-center space-x-1 cursor-pointer"
+                                    >
+                                      <SkipForward className="h-2.5 w-2.5 shrink-0" />
+                                      <span>⚠️ સ્લોટ સ્કીપ · ડેટા વેઇટિંગ</span>
+                                    </button>
+                                  ) : (
+                                    <span className={`px-2 py-0.5 rounded-md border text-2xs font-semibold ${dateInfo.badge}`}>
+                                      {dateInfo.label}
+                                    </span>
+                                  )}
                                 </div>
+
+                                {/* Unpaid Advance Payment Alert on Active Cards */}
+                                {!isLabhPancham &&
+                                  currentPerms.canViewPricingAndInvoices &&
+                                  !item.pricing?.advancePaid &&
+                                  item.status !== "delivered_done" && (
+                                    <div className="px-2 py-1 rounded-lg bg-red-50 border border-red-200 text-red-900 text-[10px] font-bold flex items-center justify-between">
+                                      <span>💳 એડવાન્સ પેમેન્ટ બાકી</span>
+                                      <span className="font-mono">
+                                        {item.region === "foreign" || item.pricing?.currency === "USD" ? "$" : "₹"}
+                                        {(item.pricing?.advanceAmount || 0).toLocaleString("en-IN")}
+                                      </span>
+                                    </div>
+                                  )}
 
                                 {/* Compact SOP Part Progress Bar */}
                                 {sopSum.totalCount > 0 && (
@@ -2733,10 +2959,13 @@ export default function RseOsPage() {
                                             </button>
                                           ) : (
                                             <a
-                                              href={getWhatsAppUrl(item.phone, msgText)}
+                                              href={getWhatsAppUrl(item.phone, msgText, item.region)}
                                               target="_blank"
                                               rel="noreferrer"
-                                              onClick={(e) => e.stopPropagation()}
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                logWhatsAppProgress(item, msgText);
+                                              }}
                                               className="px-2 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-600 text-emerald-800 hover:text-white transition text-2xs font-bold flex items-center space-x-0.5 border border-emerald-200"
                                               title={`વોટ્સએપ દ્વારા કામની લિંક / અપડેટ મોકલો (${stage.label})`}
                                             >
@@ -2769,7 +2998,9 @@ export default function RseOsPage() {
                                         onClick={(e) => {
                                           e.stopPropagation();
                                           const idx = STAGES.findIndex((s) => s.id === stage.id);
-                                          if (idx < STAGES.length - 1) updateBookingStatus(item.id, STAGES[idx + 1].id);
+                                          if (idx < STAGES.length - 1) {
+                                            handleMoveProjectStage(item.id, STAGES[idx + 1].id);
+                                          }
                                         }}
                                         className="p-1 rounded-md bg-[#6B2E4C]/10 hover:bg-[#6B2E4C] text-[#6B2E4C] hover:text-white font-bold transition flex items-center"
                                       >
@@ -2976,7 +3207,7 @@ export default function RseOsPage() {
                                 <div className="flex items-center space-x-1.5">
                                   <span className="font-mono font-bold text-[#6B2E4C] text-2xs">{b.code}</span>
                                   {isLabhPancham && (
-                                    <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300 font-bold text-2xs">
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 font-bold text-2xs">
                                       🪔 મુહૂર્ત 15% OFF
                                     </span>
                                   )}
@@ -2988,7 +3219,11 @@ export default function RseOsPage() {
                                 <td className="px-3 py-2.5 whitespace-nowrap">
                                   <p className="text-2xs font-mono text-[#3A3A3C]">{b.phone || "-"}</p>
                                   <a
-                                    href={`https://wa.me/${(b.phone || "").replace(/\D/g, "")}`}
+                                    href={buildSafeWhatsAppUrl(
+                                      b.phone,
+                                      getWhatsAppStageMessage(b, undefined, currentPerms.canViewPricingAndInvoices),
+                                      b.region
+                                    )}
                                     target="_blank"
                                     rel="noreferrer"
                                     className="inline-flex items-center space-x-1 text-2xs font-bold text-emerald-700 hover:underline pt-0.5"
@@ -3033,7 +3268,7 @@ export default function RseOsPage() {
                               <td className="px-3 py-2.5 whitespace-nowrap">
                                 <select
                                   value={b.status}
-                                  onChange={(e) => updateBookingStatus(b.id, e.target.value as any)}
+                                  onChange={(e) => handleMoveProjectStage(b.id, e.target.value as any)}
                                   className="px-2 py-1 rounded-lg border border-[#D1D1D6] bg-white text-xs font-bold text-[#6B2E4C] focus:outline-none focus:ring-1 focus:ring-[#6B2E4C]"
                                 >
                                   {STAGES.map((s) => (
@@ -3053,17 +3288,21 @@ export default function RseOsPage() {
                                   </span>
                                   {isLabhPancham ? (
                                     b.pricing?.advancePaid ? (
-                                      <span className="inline-block px-1.5 py-0.2 rounded text-2xs bg-emerald-100 text-emerald-900 border border-emerald-300 font-bold">
+                                      <span className="inline-block px-1.5 py-0.5 rounded text-2xs bg-emerald-100 text-emerald-900 border border-emerald-300 font-bold">
                                         ✓ ₹1,000 કન્ફર્મ
                                       </span>
                                     ) : (
-                                      <span className="inline-block px-1.5 py-0.2 rounded text-2xs bg-red-100 text-red-900 border border-red-300 font-bold">
+                                      <span className="inline-block px-1.5 py-0.5 rounded text-2xs bg-red-100 text-red-900 border border-red-300 font-bold">
                                         ⚠️ ₹1,000 પેમેન્ટ બાકી
                                       </span>
                                     )
-                                  ) : (
-                                    <span className="inline-block px-1.5 py-0.2 rounded text-2xs bg-emerald-100 text-emerald-800 font-semibold">
+                                  ) : b.pricing?.advancePaid ? (
+                                    <span className="inline-block px-1.5 py-0.5 rounded text-2xs bg-emerald-100 text-emerald-800 font-semibold">
                                       ૫૦% એડવાન્સ ✓
+                                    </span>
+                                  ) : (
+                                    <span className="inline-block px-1.5 py-0.5 rounded text-2xs bg-amber-100 text-amber-900 border border-amber-300 font-bold">
+                                      ⏳ એડવાન્સ બાકી
                                     </span>
                                   )}
                                 </td>
@@ -3121,6 +3360,7 @@ export default function RseOsPage() {
               staff={staff}
               clients={clients}
               holidays={holidays}
+              leaves={leaveRequests}
               onAssignBooking={(bookingId, staffId) => {
                 assignBooking(bookingId, staffId);
                 const ed = staff.find((s) => s.id === staffId);
@@ -3328,19 +3568,25 @@ export default function RseOsPage() {
                                 <Printer className="h-2.5 w-2.5" />
                                 <span>PDF</span>
                               </button>
-                              {inv.phone && (
-                                <a
-                                  href={`https://wa.me/${inv.phone.replace(/[^0-9]/g, "")}?text=${encodeURIComponent(
-                                    `નમસ્તે ${inv.clientName},\nRSE પોસ્ટ પ્રોડક્શન તરફથી ઇન્વોઇસ #${inv.invoiceNumber}:\nકુલ રકમ: ₹${inv.totalAmount}\nમળેલ એડવાન્સ: ₹${inv.advancePaid}\nબાકી રકમ: ₹${inv.balanceDue}\nથેન્ક યુ! - RSE Studio`
-                                  )}`}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="px-2 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 text-2xs font-bold"
-                                  title="WhatsApp પર મોકલો"
-                                >
-                                  WA
-                                </a>
-                              )}
+                              {inv.phone && (() => {
+                                const invSym = inv.currency === "USD" ? "$" : inv.currency === "EUR" ? "€" : inv.currency === "GBP" ? "£" : "₹";
+                                const invRegion: "indian" | "foreign" = inv.currency === "INR" ? "indian" : "foreign";
+                                const invMsg =
+                                  invRegion === "foreign"
+                                    ? `Namaste ${inv.clientName},\nInvoice #${inv.invoiceNumber} from RSE Post Production:\nTotal: ${invSym}${inv.totalAmount.toLocaleString()}\nAdvance Paid: ${invSym}${inv.advancePaid.toLocaleString()}\nBalance Due: ${invSym}${inv.balanceDue.toLocaleString()}\nThank you! - RSE Studio`
+                                    : `નમસ્તે ${inv.clientName},\nRSE પોસ્ટ પ્રોડક્શન તરફથી ઇન્વોઇસ #${inv.invoiceNumber}:\nકુલ રકમ: ${invSym}${inv.totalAmount.toLocaleString("en-IN")}\nમળેલ એડવાન્સ: ${invSym}${inv.advancePaid.toLocaleString("en-IN")}\nબાકી રકમ: ${invSym}${inv.balanceDue.toLocaleString("en-IN")}\nથેન્ક યુ! - RSE Studio`;
+                                return (
+                                  <a
+                                    href={buildSafeWhatsAppUrl(inv.phone, invMsg, invRegion)}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="px-2 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 text-2xs font-bold"
+                                    title="WhatsApp પર મોકલો"
+                                  >
+                                    WA
+                                  </a>
+                                );
+                              })()}
                               <button
                                 type="button"
                                 onClick={() => {
@@ -3441,7 +3687,7 @@ export default function RseOsPage() {
                             <div className="flex items-center space-x-1.5">
                               <p className="font-bold text-[#1C1C1E]">{member.name}</p>
                               {!member.isActive && (
-                                <span className="px-1.5 py-0.2 rounded bg-red-100 text-red-700 text-3xs font-bold">
+                                <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-700 text-[9px] font-bold">
                                   બંધ
                                 </span>
                               )}
@@ -3454,15 +3700,15 @@ export default function RseOsPage() {
                             </span>
                             <div className="flex flex-wrap gap-1">
                               {isMemberSuper ? (
-                                <span className="text-3xs px-1.5 py-0.2 rounded bg-purple-50 text-[#6B2E4C] border border-[#6B2E4C]/20 font-bold">
+                                <span className="text-[9px] px-1.5 py-0.5 rounded bg-purple-50 text-[#6B2E4C] border border-[#6B2E4C]/20 font-bold">
                                   સંપૂર્ણ કંટ્રોલ (All Access)
                                 </span>
                               ) : activePermCount === 0 ? (
-                                <span className="text-3xs px-1.5 py-0.2 rounded bg-gray-100 text-gray-700 border border-gray-200">
+                                <span className="text-[9px] px-1.5 py-0.5 rounded bg-gray-100 text-gray-700 border border-gray-200">
                                   ફક્ત પોતાના એડિટ્સ
                                 </span>
                               ) : (
-                                <span className="text-3xs px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold">
+                                <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold">
                                   {activePermCount}/9 પરમિશન ચાલુ
                                 </span>
                               )}
@@ -3682,7 +3928,12 @@ export default function RseOsPage() {
                 (c.email || "").toLowerCase().includes(q)
               );
             });
-            const totalPendingAll = clients.reduce((sum, c) => sum + (c.totalPending || 0), 0);
+            const totalPendingINR = clients
+              .filter((c) => c.region !== "foreign")
+              .reduce((sum, c) => sum + (c.totalPending || 0), 0);
+            const totalPendingUSD = clients
+              .filter((c) => c.region === "foreign")
+              .reduce((sum, c) => sum + (c.totalPending || 0), 0);
 
             return (
               <div className="space-y-4">
@@ -3697,11 +3948,22 @@ export default function RseOsPage() {
                     </div>
                     <div className="h-7 w-px bg-[#E4E1DA]" />
                     <div>
-                      <span className="text-[11px] text-[#6E6E73] font-medium block">કુલ બાકી ઉઘરાણી</span>
+                      <span className="text-[11px] text-[#6E6E73] font-medium block">કુલ બાકી ઉઘરાણી (INR)</span>
                       <span className="text-lg font-extrabold text-[#6B2E4C] tabular-nums">
-                        ₹{totalPendingAll.toLocaleString("en-IN")}
+                        ₹{totalPendingINR.toLocaleString("en-IN")}
                       </span>
                     </div>
+                    {totalPendingUSD > 0 && (
+                      <>
+                        <div className="h-7 w-px bg-[#E4E1DA]" />
+                        <div>
+                          <span className="text-[11px] text-[#6E6E73] font-medium block">ફોરેન બાકી (USD)</span>
+                          <span className="text-lg font-extrabold text-indigo-700 tabular-nums">
+                            ${totalPendingUSD.toLocaleString("en-US")}
+                          </span>
+                        </div>
+                      </>
+                    )}
                   </div>
 
                   <div className="relative w-full sm:w-72">
@@ -3817,7 +4079,7 @@ export default function RseOsPage() {
 
                             <div className="flex items-center justify-between text-[11px] pt-0.5">
                               <a
-                                href={`https://wa.me/${(c.phone || "").replace(/\D/g, "")}`}
+                                href={buildSafeWhatsAppUrl(c.phone, "", c.region)}
                                 target="_blank"
                                 rel="noreferrer"
                                 className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 font-bold hover:bg-emerald-100 flex items-center space-x-1"
@@ -3960,7 +4222,41 @@ export default function RseOsPage() {
 
                 {/* Holiday manager */}
                 <div className="space-y-3 pt-2">
-                  <h4 className="text-xs font-bold text-[#1C1C1E]">જાહેર રજાઓ અને બંધ દિવસો</h4>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="text-xs font-bold text-[#1C1C1E]">
+                      જાહેર રજાઓ અને બંધ દિવસો ({holidays.length})
+                    </h4>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const merged = mergeAnnualFestivals(holidays);
+                        const addedCount = merged.length - holidays.length;
+                        try {
+                          const res = await fetch("/api/studio-settings", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ holidays: merged }),
+                          });
+                          if (res.ok) {
+                            await syncLiveBookings();
+                            setSyncNotice(
+                              addedCount > 0
+                                ? `✨ ${addedCount} વાર્ષિક તહેવારો (2026–2028) ઑટોમેટિક ઉમેરાયા!`
+                                : "✓ બધા વાર્ષિક તહેવારો પહેલેથી અપડેટેડ છે!"
+                            );
+                          } else {
+                            setSyncNotice("⚠️ તહેવારો સેવ કરવામાં એરર આવ્યો.");
+                          }
+                        } catch {
+                          setSyncNotice("⚠️ નેટવર્ક એરર.");
+                        }
+                        setTimeout(() => setSyncNotice(null), 4000);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-[#6B2E4C]/10 hover:bg-[#6B2E4C] text-[#6B2E4C] hover:text-white text-[11px] font-bold transition cursor-pointer"
+                    >
+                      🔄 વાર્ષિક તહેવારો ઑટો-સિંક (2026–2028)
+                    </button>
+                  </div>
                   <div className="flex gap-2">
                     <input
                       type="date"
@@ -3989,7 +4285,7 @@ export default function RseOsPage() {
                     </button>
                   </div>
 
-                  <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                  <div className="space-y-1.5 max-h-56 overflow-y-auto">
                     {holidays.map((h) => (
                       <div
                         key={h.date}
@@ -3999,8 +4295,17 @@ export default function RseOsPage() {
                           <strong>{h.date}</strong> — {h.name}
                         </span>
                         <button
-                          onClick={() => removeHoliday(h.date)}
-                          className="text-red-500 hover:text-red-700 p-1"
+                          type="button"
+                          onClick={() =>
+                            setConfirmDialog({
+                              title: "રજા ડિલીટ કરો?",
+                              message: `શું તમે "${h.date} — ${h.name}" રજા કેલેન્ડરમાંથી કાઢવા માંગો છો?`,
+                              confirmLabel: "હા, ડિલીટ કરો",
+                              onConfirm: () => removeHoliday(h.date),
+                            })
+                          }
+                          className="text-red-500 hover:text-red-700 p-1 cursor-pointer"
+                          aria-label={`${h.name} ડિલીટ કરો`}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -4159,11 +4464,157 @@ export default function RseOsPage() {
             </div>
           )}
 
-          {/* ── iPhone / Mobile Native Bottom Navigation Bar (Permission Gated) ── */}
+          {/* ── iPhone / Mobile Native Bottom Navigation Bar (Permission Gated + More Drawer) ── */}
+          {showMobileMoreSheet && (
+            <div
+              className="md:hidden fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-end"
+              onClick={() => setShowMobileMoreSheet(false)}
+            >
+              <div
+                className="w-full bg-white rounded-t-3xl p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-3 shadow-2xl border-t border-[#E5E5EA]"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center justify-between border-b border-[#E5E5EA] pb-2">
+                  <span className="text-xs font-extrabold text-[#1C1C1E]">સ્ટુડિયો મેનૂ (More Tabs)</span>
+                  <button
+                    type="button"
+                    onClick={() => setShowMobileMoreSheet(false)}
+                    className="p-1 rounded-lg text-[#6E6E73]"
+                    aria-label="Close menu"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-3 gap-2 text-xs">
+                  {currentPerms.canViewAllBookings && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAdminTab("ai_advisor");
+                        setShowMobileMoreSheet(false);
+                      }}
+                      className={`p-3 rounded-2xl border text-center font-bold space-y-1 ${
+                        effectiveAdminTab === "ai_advisor"
+                          ? "bg-[#6B2E4C] text-white border-[#6B2E4C]"
+                          : "bg-[#FAF9F6] text-[#1C1C1E] border-[#E4E1DA]"
+                      }`}
+                    >
+                      <Sparkles className="h-4 w-4 mx-auto" />
+                      <span className="block text-[11px]">AI સલાહકાર</span>
+                    </button>
+                  )}
+                  {currentPerms.canViewAllBookings && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAdminTab("activity");
+                        setShowMobileMoreSheet(false);
+                      }}
+                      className={`p-3 rounded-2xl border text-center font-bold space-y-1 ${
+                        effectiveAdminTab === "activity"
+                          ? "bg-[#6B2E4C] text-white border-[#6B2E4C]"
+                          : "bg-[#FAF9F6] text-[#1C1C1E] border-[#E4E1DA]"
+                      }`}
+                    >
+                      <History className="h-4 w-4 mx-auto" />
+                      <span className="block text-[11px]">એક્ટિવિટી</span>
+                    </button>
+                  )}
+                  {currentPerms.canViewClientsDirectory && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAdminTab("clients");
+                        setShowMobileMoreSheet(false);
+                      }}
+                      className={`p-3 rounded-2xl border text-center font-bold space-y-1 ${
+                        effectiveAdminTab === "clients"
+                          ? "bg-[#6B2E4C] text-white border-[#6B2E4C]"
+                          : "bg-[#FAF9F6] text-[#1C1C1E] border-[#E4E1DA]"
+                      }`}
+                    >
+                      <Briefcase className="h-4 w-4 mx-auto" />
+                      <span className="block text-[11px]">ક્લાયન્ટ્સ</span>
+                    </button>
+                  )}
+                  {currentPerms.canManageStaffAndSalary && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAdminTab("leaves");
+                        setShowMobileMoreSheet(false);
+                      }}
+                      className={`p-3 rounded-2xl border text-center font-bold space-y-1 ${
+                        effectiveAdminTab === "leaves"
+                          ? "bg-[#6B2E4C] text-white border-[#6B2E4C]"
+                          : "bg-[#FAF9F6] text-[#1C1C1E] border-[#E4E1DA]"
+                      }`}
+                    >
+                      <CalendarDays className="h-4 w-4 mx-auto" />
+                      <span className="block text-[11px]">રજા અરજી</span>
+                    </button>
+                  )}
+                  {currentPerms.canManageStaffAndSalary && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAdminTab("staff");
+                        setShowMobileMoreSheet(false);
+                      }}
+                      className={`p-3 rounded-2xl border text-center font-bold space-y-1 ${
+                        effectiveAdminTab === "staff"
+                          ? "bg-[#6B2E4C] text-white border-[#6B2E4C]"
+                          : "bg-[#FAF9F6] text-[#1C1C1E] border-[#E4E1DA]"
+                      }`}
+                    >
+                      <Users className="h-4 w-4 mx-auto" />
+                      <span className="block text-[11px]">ટીમ & પગાર</span>
+                    </button>
+                  )}
+                  {currentPerms.canManageSettings && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAdminTab("settings");
+                        setShowMobileMoreSheet(false);
+                      }}
+                      className={`p-3 rounded-2xl border text-center font-bold space-y-1 ${
+                        effectiveAdminTab === "settings"
+                          ? "bg-[#6B2E4C] text-white border-[#6B2E4C]"
+                          : "bg-[#FAF9F6] text-[#1C1C1E] border-[#E4E1DA]"
+                      }`}
+                    >
+                      <Settings className="h-4 w-4 mx-auto" />
+                      <span className="block text-[11px]">સેટિંગ્સ</span>
+                    </button>
+                  )}
+                  {!isSuperAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAdminTab("my_desk");
+                        setShowMobileMoreSheet(false);
+                      }}
+                      className={`p-3 rounded-2xl border text-center font-bold space-y-1 ${
+                        effectiveAdminTab === "my_desk"
+                          ? "bg-[#6B2E4C] text-white border-[#6B2E4C]"
+                          : "bg-[#FAF9F6] text-[#1C1C1E] border-[#E4E1DA]"
+                      }`}
+                    >
+                      <UserCheck className="h-4 w-4 mx-auto" />
+                      <span className="block text-[11px]">મારું ડેસ્ક</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
           <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-lg border-t border-[#E5E5EA] px-2 py-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] flex items-center justify-around shadow-2xl">
             <button
+              type="button"
               onClick={() => setAdminTab("kanban")}
-              className={`flex flex-col items-center justify-center px-2 py-1 rounded-xl text-3xs font-bold transition ${
+              className={`flex flex-col items-center justify-center px-2 py-1 rounded-xl text-[9px] font-bold transition ${
                 effectiveAdminTab === "kanban" ? "text-[#6B2E4C]" : "text-[#8E8E93]"
               }`}
             >
@@ -4172,8 +4623,9 @@ export default function RseOsPage() {
             </button>
             {currentPerms.canViewAllBookings && (
               <button
+                type="button"
                 onClick={() => setAdminTab("calendar")}
-                className={`flex flex-col items-center justify-center px-2 py-1 rounded-xl text-3xs font-bold transition ${
+                className={`flex flex-col items-center justify-center px-2 py-1 rounded-xl text-[9px] font-bold transition ${
                   effectiveAdminTab === "calendar" ? "text-[#6B2E4C]" : "text-[#8E8E93]"
                 }`}
               >
@@ -4183,6 +4635,7 @@ export default function RseOsPage() {
             )}
             {currentPerms.canCreateBooking && (
               <button
+                type="button"
                 onClick={openNewBookingModal}
                 className="flex items-center justify-center h-11 w-11 -mt-5 rounded-full bg-[#6B2E4C] text-white shadow-lg border-2 border-white active:scale-95 transition"
                 title="+ નવું બુકિંગ ઉમેરો"
@@ -4192,8 +4645,9 @@ export default function RseOsPage() {
             )}
             {currentPerms.canViewPricingAndInvoices && (
               <button
+                type="button"
                 onClick={() => setAdminTab("invoices")}
-                className={`flex flex-col items-center justify-center px-2 py-1 rounded-xl text-3xs font-bold transition ${
+                className={`flex flex-col items-center justify-center px-2 py-1 rounded-xl text-[9px] font-bold transition ${
                   effectiveAdminTab === "invoices" ? "text-[#6B2E4C]" : "text-[#8E8E93]"
                 }`}
               >
@@ -4201,27 +4655,20 @@ export default function RseOsPage() {
                 <span>ઇન્વોઇસ</span>
               </button>
             )}
-            {currentPerms.canManageStaffAndSalary ? (
-              <button
-                onClick={() => setAdminTab("staff")}
-                className={`flex flex-col items-center justify-center px-2 py-1 rounded-xl text-3xs font-bold transition ${
-                  effectiveAdminTab === "staff" ? "text-[#6B2E4C]" : "text-[#8E8E93]"
-                }`}
-              >
-                <Users className="h-5 w-5 mb-0.5" />
-                <span>ટીમ</span>
-              </button>
-            ) : !isSuperAdmin ? (
-              <button
-                onClick={() => setAdminTab("my_desk")}
-                className={`flex flex-col items-center justify-center px-2 py-1 rounded-xl text-3xs font-bold transition ${
-                  effectiveAdminTab === "my_desk" ? "text-[#6B2E4C]" : "text-[#8E8E93]"
-                }`}
-              >
-                <Briefcase className="h-5 w-5 mb-0.5" />
-                <span>મારું ડેસ્ક</span>
-              </button>
-            ) : null}
+            <button
+              type="button"
+              onClick={() => setShowMobileMoreSheet(true)}
+              className={`flex flex-col items-center justify-center px-2 py-1 rounded-xl text-[9px] font-bold transition ${
+                ["ai_advisor", "activity", "clients", "leaves", "settings", "staff", "my_desk"].includes(
+                  effectiveAdminTab
+                )
+                  ? "text-[#6B2E4C]"
+                  : "text-[#8E8E93]"
+              }`}
+            >
+              <MoreHorizontal className="h-5 w-5 mb-0.5" />
+              <span>વધુ</span>
+            </button>
           </nav>
             </div>
           </div>
@@ -4343,7 +4790,7 @@ export default function RseOsPage() {
                 <EditorAiUpdateBar
                   bookings={myTasks}
                   currentUserName={currentUser.name}
-                  onApplyProposal={(res) =>
+                    onApplyProposal={(res) =>
                     handleSaveSopUpdate({
                       booking: res.booking,
                       nextSteps: res.nextSteps,
@@ -4356,6 +4803,16 @@ export default function RseOsPage() {
                   }
                 />
               )}
+              <SixPmClientUpdateBanner
+                bookings={bookings}
+                clients={clients}
+                currentUserId={currentUser.id}
+                currentUserName={currentUser.name}
+                canViewClientContacts={currentPerms.canViewClientContacts}
+                canViewPricingAndInvoices={currentPerms.canViewPricingAndInvoices}
+                onLogWhatsAppUpdate={logWhatsAppProgress}
+                onToggleLanguage={(b, nextLang) => updateBooking({ ...b, clientLanguage: nextLang })}
+              />
               {myTasks.length === 0 ? (
                 <div className="apple-glass-card rounded-2xl p-10 text-center space-y-2">
                   <CheckCircle2 className="h-10 w-10 text-emerald-500 mx-auto" />
@@ -4390,7 +4847,7 @@ export default function RseOsPage() {
                               <span>🪔</span>
                               <span>લાભ પાંચમ મુહૂર્ત (15% OFF)</span>
                             </span>
-                            <span className="font-mono text-2xs font-extrabold text-emerald-800 bg-white/90 px-1.5 py-0.2 rounded border border-emerald-300">
+                            <span className="font-mono text-2xs font-extrabold text-emerald-800 bg-white/90 px-1.5 py-0.5 rounded border border-emerald-300">
                               મુહૂર્ત સ્લોટ
                             </span>
                           </div>
@@ -4462,7 +4919,7 @@ export default function RseOsPage() {
                         </label>
                         <select
                           value={task.status}
-                          onChange={(e) => updateBookingStatus(task.id, e.target.value as any)}
+                          onChange={(e) => handleMoveProjectStage(task.id, e.target.value as any)}
                           className="w-full py-1.5 px-2.5 rounded-xl border border-[#D1D1D6] text-xs font-bold bg-white focus:outline-none focus:ring-1 focus:ring-[#6B2E4C]"
                         >
                           {STAGES.map((s) => (
@@ -4491,10 +4948,12 @@ export default function RseOsPage() {
                             <a
                               href={getWhatsAppUrl(
                                 task.phone,
-                                getWhatsAppWorkLinkMessage(task)
+                                getWhatsAppWorkLinkMessage(task),
+                                task.region
                               )}
                               target="_blank"
                               rel="noreferrer"
+                              onClick={() => logWhatsAppProgress(task, getWhatsAppWorkLinkMessage(task))}
                               className="flex-1 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition flex items-center justify-center space-x-1.5 shadow-sm"
                             >
                               <Send className="h-3.5 w-3.5" />
@@ -4635,33 +5094,51 @@ export default function RseOsPage() {
                   </div>
                 </div>
 
-                <div className="divide-y divide-[#E5E5EA] font-mono text-xs">
-                  <div className="py-2 flex justify-between">
-                    <span className="text-[#8E8E93]">બેઝિક માસિક પગાર (Base Salary):</span>
-                    <span className="font-bold text-[#1C1C1E]">
-                      ₹{currentUser.baseSalary.toLocaleString("en-IN")}
-                    </span>
-                  </div>
-                  <div className="py-2 flex justify-between">
-                    <span className="text-[#8E8E93]">હાજરી ભરેલ દિવસો:</span>
-                    <span className="font-bold text-emerald-800">
-                      {
-                        attendance.filter(
-                          (a) =>
-                            a.staffId === currentUser.id &&
-                            a.date.startsWith(new Date().toISOString().slice(0, 7))
-                        ).length
-                      }{" "}
-                      દિવસ
-                    </span>
-                  </div>
-                  <div className="py-2.5 flex justify-between text-sm font-bold bg-[#F8F7F4] px-2 rounded-lg">
-                    <span className="text-[#1C1C1E]">કુલ ચુકવવાપાત્ર રકમ (Net Payable):</span>
-                    <span className="text-[#6B2E4C]">
-                      ₹{currentUser.baseSalary.toLocaleString("en-IN")}
-                    </span>
-                  </div>
-                </div>
+                {(() => {
+                  const slip = computeMonthlyPayrollSummary(
+                    currentUser,
+                    attendance,
+                    leaveRequests,
+                    holidays,
+                    todayIstStr
+                  );
+                  return (
+                    <div className="divide-y divide-[#E5E5EA] font-mono text-xs">
+                      <div className="py-2 flex justify-between">
+                        <span className="text-[#8E8E93]">બેઝિક માસિક પગાર ({slip.monthLabel}):</span>
+                        <span className="font-bold text-[#1C1C1E]">
+                          ₹{slip.baseSalary.toLocaleString("en-IN")}
+                        </span>
+                      </div>
+                      <div className="py-2 flex justify-between">
+                        <span className="text-[#8E8E93]">
+                          હાજરી ભરેલ દિવસો ({slip.workingDaysInMonth} માંથી):
+                        </span>
+                        <span className="font-bold text-emerald-800">{slip.presentDays} દિવસ</span>
+                      </div>
+                      <div className="py-2 flex justify-between">
+                        <span className="text-[#8E8E93]">મંજૂર રજા (1 Paid/માસ):</span>
+                        <span className="font-semibold text-[#1C1C1E]">
+                          {slip.approvedLeaveDays} દિવસ ({slip.unpaidLeaveDays} અવેતન)
+                        </span>
+                      </div>
+                      {slip.deductionAmount > 0 && (
+                        <div className="py-2 flex justify-between text-red-700">
+                          <span>ગેરહાજરી / કપાત:</span>
+                          <span className="font-bold">
+                            -₹{slip.deductionAmount.toLocaleString("en-IN")}
+                          </span>
+                        </div>
+                      )}
+                      <div className="py-2.5 flex justify-between text-sm font-bold bg-[#F8F7F4] px-2 rounded-lg">
+                        <span className="text-[#1C1C1E]">કુલ ચુકવવાપાત્ર રકમ (Net Payable):</span>
+                        <span className="text-[#6B2E4C]">
+                          ₹{slip.netPayable.toLocaleString("en-IN")}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           )}
@@ -4962,8 +5439,8 @@ export default function RseOsPage() {
                 </div>
               </div>
 
-              {/* Row 4: Dates & Pricing */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {/* Row 4A: Dates (2 cols so Delivery badge never overlaps Total INR) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
                   <label className="block text-2xs font-bold text-[#8E8E93] uppercase mb-1">
                     સ્લોટ તારીખ *
@@ -4972,8 +5449,12 @@ export default function RseOsPage() {
                     type="date"
                     required
                     value={formSlotDate}
-                    onChange={(e) => handleFormSlotDateChange(e.target.value)}
-                    className="w-full px-2 py-2 rounded-xl border border-[#D1D1D6] bg-white text-xs font-mono font-bold text-[#1C1C1E] focus:outline-none focus:ring-1 focus:ring-[#6B2E4C]"
+                    onChange={(e) => {
+                      setBookingModalError(null);
+                      setBookingConflictList([]);
+                      handleFormSlotDateChange(e.target.value);
+                    }}
+                    className="w-full px-3 py-2 rounded-xl border border-[#D1D1D6] bg-white text-xs font-mono font-bold text-[#1C1C1E] focus:outline-none focus:ring-1 focus:ring-[#6B2E4C]"
                   />
                 </div>
                 <div>
@@ -4981,7 +5462,7 @@ export default function RseOsPage() {
                     <label className="text-2xs font-bold text-[#8E8E93] uppercase whitespace-nowrap">
                       ડિલિવરી તારીખ *
                     </label>
-                    <span className="text-[10px] text-[#6B2E4C] font-bold whitespace-nowrap bg-[#6B2E4C]/10 px-1.5 py-0.2 rounded">
+                    <span className="text-[10px] text-[#6B2E4C] font-bold whitespace-nowrap bg-[#6B2E4C]/10 px-1.5 py-0.5 rounded">
                       {formClientDays === 0
                         ? "Same Day ઑટો"
                         : `+${formClientDays}${formDeliveryMethod === "online" ? "+1" : ""}d ઑટો`}
@@ -4993,9 +5474,13 @@ export default function RseOsPage() {
                     min={formSlotDate}
                     value={formDeliveryDate}
                     onChange={(e) => setFormDeliveryDate(e.target.value)}
-                    className="w-full px-2 py-2 rounded-xl border border-[#6B2E4C]/30 bg-[#6B2E4C]/5 text-xs font-mono font-bold text-[#6B2E4C] focus:outline-none focus:ring-1 focus:ring-[#6B2E4C]"
+                    className="w-full px-3 py-2 rounded-xl border border-[#6B2E4C]/30 bg-[#6B2E4C]/5 text-xs font-mono font-bold text-[#6B2E4C] focus:outline-none focus:ring-1 focus:ring-[#6B2E4C]"
                   />
                 </div>
+              </div>
+
+              {/* Row 4B: Pricing (2 cols) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
                   <label className="block text-2xs font-bold text-[#8E8E93] uppercase mb-1">
                     કુલ રકમ ({formRegion === "foreign" ? "Total USD $" : "Total INR ₹"}) *
@@ -5005,7 +5490,7 @@ export default function RseOsPage() {
                     required
                     value={formPrice}
                     onChange={(e) => setFormPrice(Number(e.target.value))}
-                    className="w-full px-2 py-2 rounded-xl border border-[#D1D1D6] bg-white text-xs font-mono font-bold text-[#1C1C1E] focus:outline-none focus:ring-1 focus:ring-[#6B2E4C]"
+                    className="w-full px-3 py-2 rounded-xl border border-[#D1D1D6] bg-white text-xs font-mono font-bold text-[#1C1C1E] focus:outline-none focus:ring-1 focus:ring-[#6B2E4C]"
                   />
                 </div>
                 <div>
@@ -5016,35 +5501,78 @@ export default function RseOsPage() {
                     type="number"
                     value={formAdvanceAmount}
                     onChange={(e) => setFormAdvanceAmount(Number(e.target.value))}
-                    className="w-full px-2 py-2 rounded-xl border border-[#D1D1D6] bg-white text-xs font-mono font-bold text-emerald-700 focus:outline-none focus:ring-1 focus:ring-[#6B2E4C]"
+                    className="w-full px-3 py-2 rounded-xl border border-[#D1D1D6] bg-white text-xs font-mono font-bold text-emerald-700 focus:outline-none focus:ring-1 focus:ring-[#6B2E4C]"
                   />
                 </div>
               </div>
 
+              {/* Unified Multi-Day Range + SDE Live Validation + Inline Error */}
               {(() => {
-                const slotCheck = formSlotDate ? getSlotAvailability(formSlotDate) : null;
-                const isSdeSelected = formPackage.toLowerCase().includes("same day edit");
-                if (slotCheck && !slotCheck.isAvailable) {
-                  return (
-                    <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-2xs font-bold flex items-center space-x-2">
-                      <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-700" />
-                      <span>ચેતવણી ({formSlotDate}): {slotCheck.reason}</span>
-                    </div>
-                  );
-                }
-                if (isSdeSelected) {
-                  return (
-                    <div className="p-2.5 rounded-xl bg-purple-50 border border-purple-200 text-purple-900 text-2xs font-bold flex items-center space-x-2">
-                      <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#6B2E4C]" />
-                      <span>Same Day Edit નિયમ: {formSlotDate} તારીખે અન્ય કોઈ સ્લોટ બુક થશે નહીં (Full Day Exclusive).</span>
-                    </div>
-                  );
-                }
-                return null;
+                const matchedSrv = services.find(
+                  (s) => s.region === formRegion && s.name === formPackage
+                );
+                const isSdeSelected =
+                  isSameDayEditServiceId(matchedSrv?.id) ||
+                  formPackage.toLowerCase().includes("same day edit");
+                const liveCheck = formSlotDate
+                  ? validateBookingSlotRange({
+                      slotDate: formSlotDate,
+                      editorDays: isSdeSelected ? 1 : matchedSrv?.editorDays || 3,
+                      isSdeRequest: isSdeSelected,
+                      bookings,
+                      holidays,
+                    })
+                  : null;
+                const displayErr = bookingModalError || (liveCheck && !liveCheck.available ? liveCheck.reason : null);
+                const displayConflicts =
+                  bookingConflictList.length > 0
+                    ? bookingConflictList
+                    : liveCheck?.conflictingBookings || [];
+
+                return (
+                  <div className="space-y-2">
+                    {displayErr && (
+                      <div className="p-3 rounded-xl bg-red-50 border border-red-300 text-red-900 text-2xs space-y-1.5">
+                        <div className="font-bold flex items-start space-x-2">
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-red-700 mt-0.5" />
+                          <span>{displayErr}</span>
+                        </div>
+                        {displayConflicts.length > 0 && (
+                          <div className="pl-5 text-[11px] text-red-800 space-y-0.5">
+                            {displayConflicts.map((c, idx) => (
+                              <div key={`${c.code}-${idx}`}>
+                                • <span className="font-mono font-bold">{c.code}</span> — {c.coupleNames}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {isSuperAdmin && (
+                          <label className="pl-5 flex items-center space-x-2 pt-1 cursor-pointer font-bold text-red-950">
+                            <input
+                              type="checkbox"
+                              checked={forceSdeOverride}
+                              onChange={(e) => setForceSdeOverride(e.target.checked)}
+                              className="rounded text-red-700 h-3.5 w-3.5"
+                            />
+                            <span>Admin Override: આ તારીખ પર જબરદસ્તી સ્લોટ સેવ કરો</span>
+                          </label>
+                        )}
+                      </div>
+                    )}
+                    {isSdeSelected && !displayErr && (
+                      <div className="p-2.5 rounded-xl bg-purple-50 border border-purple-200 text-purple-900 text-2xs font-bold flex items-center space-x-2">
+                        <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#6B2E4C]" />
+                        <span>
+                          Same Day Edit નિયમ: {formSlotDate} તારીખે અન્ય કોઈ સ્લોટ બુક થશે નહીં (Full Day Exclusive).
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                );
               })()}
 
-              {/* Row 5: Advance Paid Checkbox & Delivery Method */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center bg-[#F9F9FB] p-2.5 rounded-2xl border border-[#E5E5EA]">
+              {/* Row 5: Advance Paid Checkbox, Footage Method & Client WA Language */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center bg-[#F9F9FB] p-2.5 rounded-2xl border border-[#E5E5EA]">
                 <label className="flex items-center space-x-2 cursor-pointer select-none">
                   <input
                     type="checkbox"
@@ -5053,10 +5581,10 @@ export default function RseOsPage() {
                     className="rounded text-[#6B2E4C] focus:ring-[#6B2E4C] h-4 w-4"
                   />
                   <span className="text-xs font-bold text-[#1C1C1E]">
-                    ✓ એડવાન્સ રકમ જમા થઈ ગઈ છે (Advance Paid)
+                    ✓ એડવાન્સ જમા (Advance Paid)
                   </span>
                 </label>
-                <div className="flex items-center space-x-2">
+                <div className="flex items-center space-x-1.5">
                   <label className="text-2xs font-bold text-[#8E8E93] uppercase whitespace-nowrap">
                     ફૂટેજ:
                   </label>
@@ -5067,8 +5595,24 @@ export default function RseOsPage() {
                     }
                     className="w-full px-2 py-1.5 rounded-xl border border-[#D1D1D6] bg-white text-xs focus:outline-none focus:ring-1 focus:ring-[#6B2E4C]"
                   >
-                    <option value="online">☁️ Google Drive / WeTransfer</option>
-                    <option value="courier">🚚 HDD Courier Delivery</option>
+                    <option value="online">☁️ Drive / Online</option>
+                    <option value="courier">🚚 HDD Courier</option>
+                  </select>
+                </div>
+                <div className="flex items-center space-x-1.5">
+                  <label className="text-2xs font-bold text-[#8E8E93] uppercase whitespace-nowrap">
+                    WA ભાષા:
+                  </label>
+                  <select
+                    value={formClientLanguage}
+                    onChange={(e) =>
+                      setFormClientLanguage(e.target.value as "auto" | ClientLanguage)
+                    }
+                    className="w-full px-2 py-1.5 rounded-xl border border-[#D1D1D6] bg-white text-xs focus:outline-none focus:ring-1 focus:ring-[#6B2E4C]"
+                  >
+                    <option value="auto">Auto (ગુજરાત=GU / બહાર=EN)</option>
+                    <option value="gu">🇮🇳 ગુજરાતી (GU)</option>
+                    <option value="en">🌍 English (EN)</option>
                   </select>
                 </div>
               </div>
@@ -5107,7 +5651,7 @@ export default function RseOsPage() {
                   onClick={() => setShowNewBookingModal(false)}
                   className="px-4 py-2 rounded-xl border border-[#D1D1D6] text-xs font-medium text-[#1C1C1E] hover:bg-[#F2F2F7] transition"
                 >
-                  રદ્દ કરો
+                  રદ કરો
                 </button>
                 <button
                   type="submit"
@@ -5245,7 +5789,7 @@ export default function RseOsPage() {
                       />
                       <div className="leading-tight">
                         <span className="block font-bold text-2xs text-[#1C1C1E]">{p.label}</span>
-                        <span className="block text-3xs text-[#8E8E93]">{p.hint}</span>
+                        <span className="block text-[9px] text-[#8E8E93]">{p.hint}</span>
                       </div>
                     </label>
                   ))}
@@ -5258,7 +5802,7 @@ export default function RseOsPage() {
                   onClick={() => setShowAddStaffModal(false)}
                   className="px-3 py-1.5 rounded-xl border border-[#D1D1D6] text-xs"
                 >
-                  રદ્દ કરો
+                  રદ કરો
                 </button>
                 <button
                   type="submit"
@@ -5414,7 +5958,7 @@ export default function RseOsPage() {
                             permissions: getRoleDefaultPermissions(editingStaffMember.role),
                           })
                         }
-                        className="text-3xs font-bold text-[#6B2E4C] hover:underline"
+                        className="text-[9px] font-bold text-[#6B2E4C] hover:underline"
                       >
                         Reset Role Default
                       </button>
@@ -5466,7 +6010,7 @@ export default function RseOsPage() {
                   onClick={() => setEditingStaffMember(null)}
                   className="px-4 py-1.5 rounded-xl border border-[#D1D1D6] text-xs"
                 >
-                  રદ્દ કરો
+                  રદ કરો
                 </button>
                 <button
                   type="submit"
@@ -5507,7 +6051,19 @@ export default function RseOsPage() {
                     type="date"
                     required
                     value={leaveStartDate}
-                    onChange={(e) => setLeaveStartDate(e.target.value)}
+                    onChange={(e) => {
+                      const nextStart = e.target.value;
+                      setLeaveStartDate(nextStart);
+                      if (nextStart && leaveEndDate && nextStart <= leaveEndDate) {
+                        const diff =
+                          Math.round(
+                            (new Date(`${leaveEndDate}T00:00:00`).getTime() -
+                              new Date(`${nextStart}T00:00:00`).getTime()) /
+                              86400000
+                          ) + 1;
+                        setLeaveDays(Math.max(1, diff));
+                      }
+                    }}
                     className="w-full px-3 py-2 rounded-xl border border-[#D1D1D6] bg-white text-xs font-mono"
                   />
                 </div>
@@ -5518,8 +6074,21 @@ export default function RseOsPage() {
                   <input
                     type="date"
                     required
+                    min={leaveStartDate}
                     value={leaveEndDate}
-                    onChange={(e) => setLeaveEndDate(e.target.value)}
+                    onChange={(e) => {
+                      const nextEnd = e.target.value;
+                      setLeaveEndDate(nextEnd);
+                      if (leaveStartDate && nextEnd && nextEnd >= leaveStartDate) {
+                        const diff =
+                          Math.round(
+                            (new Date(`${nextEnd}T00:00:00`).getTime() -
+                              new Date(`${leaveStartDate}T00:00:00`).getTime()) /
+                              86400000
+                          ) + 1;
+                        setLeaveDays(Math.max(1, diff));
+                      }
+                    }}
                     className="w-full px-3 py-2 rounded-xl border border-[#D1D1D6] bg-white text-xs font-mono"
                   />
                 </div>
@@ -5528,11 +6097,12 @@ export default function RseOsPage() {
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className="block text-2xs font-bold text-[#8E8E93] uppercase mb-1">
-                    કુલ દિવસો
+                    કુલ દિવસો (0.5 = હાફ ડે)
                   </label>
                   <input
                     type="number"
-                    min="1"
+                    min="0.5"
+                    step="0.5"
                     value={leaveDays}
                     onChange={(e) => setLeaveDays(Number(e.target.value))}
                     className="w-full px-3 py-2 rounded-xl border border-[#D1D1D6] bg-white text-xs font-mono font-bold"
@@ -5575,7 +6145,7 @@ export default function RseOsPage() {
                   onClick={() => setShowLeaveApplyModal(false)}
                   className="px-3 py-1.5 rounded-xl border border-[#D1D1D6] text-xs"
                 >
-                  રદ્દ કરો
+                  રદ કરો
                 </button>
                 <button
                   type="submit"
@@ -5761,7 +6331,7 @@ export default function RseOsPage() {
                           );
                           setEditFormData({ ...editFormData, deliveryDate: autoDelivery });
                         }}
-                        className="text-[10px] font-bold text-[#6B2E4C] hover:underline bg-[#6B2E4C]/10 px-1.5 py-0.2 rounded cursor-pointer"
+                        className="text-[10px] font-bold text-[#6B2E4C] hover:underline bg-[#6B2E4C]/10 px-1.5 py-0.5 rounded cursor-pointer"
                       >
                         ✨ ઑટો ગણતરી ({editFormData.clientDays || 5}d)
                       </button>
@@ -6342,7 +6912,7 @@ export default function RseOsPage() {
                       }}
                       className="px-4 py-2 rounded-xl border border-[#D1D1D6] text-xs font-bold hover:bg-[#F8F7F4] transition"
                     >
-                      રદ્દ કરો (Cancel)
+                      રદ કરો (Cancel)
                     </button>
                     <button
                       type="submit"
@@ -6365,7 +6935,7 @@ export default function RseOsPage() {
                       <div>
                         <div className="font-extrabold text-xs text-[#6B2E4C] flex items-center space-x-1.5">
                           <span>RSE લાભ પાંચમ મુહૂર્ત બુકિંગ ઑફર '26</span>
-                          <span className="px-1.5 py-0.2 rounded bg-amber-400 text-[#6B2E4C] font-black text-2xs">
+                          <span className="px-1.5 py-0.5 rounded bg-amber-400 text-[#6B2E4C] font-black text-2xs">
                             15% OFF
                           </span>
                         </div>
@@ -6386,8 +6956,12 @@ export default function RseOsPage() {
                         <button
                           type="button"
                           onClick={() => {
-                            const updated = {
+                            const updated: Booking = {
                               ...selectedBookingForDetails,
+                              status:
+                                selectedBookingForDetails.status === "new_deposit_pending"
+                                  ? "awaiting_footage"
+                                  : selectedBookingForDetails.status,
                               pricing: {
                                 ...selectedBookingForDetails.pricing,
                                 advancePaid: true,
@@ -6420,18 +6994,62 @@ export default function RseOsPage() {
                     )}
                   </div>
                   {currentPerms.canViewClientContacts && (
-                    <a
-                      href={getWhatsAppUrl(
-                        selectedBookingForDetails.phone,
-                        getWhatsAppStageMessage(selectedBookingForDetails)
+                    <div className="flex flex-wrap items-center gap-2">
+                      {isSlotSkippedForMissingData(selectedBookingForDetails, todayIstStr) && (
+                        <button
+                          type="button"
+                          onClick={() => handleSkipSlotToDataWaiting(selectedBookingForDetails)}
+                          className="px-3 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 border border-amber-400 text-amber-950 text-xs font-bold transition flex items-center space-x-1 cursor-pointer"
+                        >
+                          <SkipForward className="h-3.5 w-3.5" />
+                          <span>સ્લોટ સ્કીપ → ડેટા વેઇટિંગ</span>
+                        </button>
                       )}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition flex items-center space-x-1.5 shadow-sm"
-                    >
-                      <Phone className="h-3.5 w-3.5" />
-                      <span>WhatsApp ચેટ</span>
-                    </a>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const cur = resolveClientLanguage(
+                            selectedBookingForDetails,
+                            findClientByPhone(selectedBookingForDetails.phone)
+                          );
+                          const nextLang: ClientLanguage = cur === "gu" ? "en" : "gu";
+                          const updated = { ...selectedBookingForDetails, clientLanguage: nextLang };
+                          updateBooking(updated);
+                          setSelectedBookingForDetails(updated);
+                        }}
+                        className="px-2.5 py-1.5 rounded-xl border border-[#D1D1D6] bg-white hover:bg-[#FAF9F6] text-xs font-bold text-[#1C1C1E] flex items-center space-x-1 cursor-pointer"
+                        title="ક્લાયન્ટ WhatsApp મેસેજની ભાષા બદલો"
+                      >
+                        <Globe className="h-3.5 w-3.5 text-[#6B2E4C]" />
+                        <span>
+                          {resolveClientLanguage(
+                            selectedBookingForDetails,
+                            findClientByPhone(selectedBookingForDetails.phone)
+                          ) === "gu"
+                            ? "ભાષા: ગુજરાતી"
+                            : "Lang: English"}
+                        </span>
+                      </button>
+                      <a
+                        href={getWhatsAppUrl(
+                          selectedBookingForDetails.phone,
+                          getWhatsAppStageMessage(selectedBookingForDetails),
+                          selectedBookingForDetails.region
+                        )}
+                        target="_blank"
+                        rel="noreferrer"
+                        onClick={() =>
+                          logWhatsAppProgress(
+                            selectedBookingForDetails,
+                            getWhatsAppStageMessage(selectedBookingForDetails)
+                          )
+                        }
+                        className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition flex items-center space-x-1.5 shadow-sm"
+                      >
+                        <Phone className="h-3.5 w-3.5" />
+                        <span>WhatsApp ચેટ</span>
+                      </a>
+                    </div>
                   )}
                 </div>
 
@@ -6450,10 +7068,21 @@ export default function RseOsPage() {
                             selectedBookingForDetails,
                             undefined,
                             currentPerms.canViewPricingAndInvoices
-                          )
+                          ),
+                          selectedBookingForDetails.region
                         )}
                         target="_blank"
                         rel="noreferrer"
+                        onClick={() =>
+                          logWhatsAppProgress(
+                            selectedBookingForDetails,
+                            getWhatsAppStageMessage(
+                              selectedBookingForDetails,
+                              undefined,
+                              currentPerms.canViewPricingAndInvoices
+                            )
+                          )
+                        }
                         className="px-3 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition flex items-center space-x-1 shadow-sm active:scale-95"
                       >
                         <Send className="h-3 w-3" />
@@ -6657,11 +7286,7 @@ export default function RseOsPage() {
                   <select
                     value={selectedBookingForDetails.status}
                     onChange={(e) => {
-                      updateBookingStatus(selectedBookingForDetails.id, e.target.value as any);
-                      setSelectedBookingForDetails({
-                        ...selectedBookingForDetails,
-                        status: e.target.value as any,
-                      });
+                      handleMoveProjectStage(selectedBookingForDetails.id, e.target.value as any);
                     }}
                     className="w-full px-3 py-2 rounded-xl border border-[#D1D1D6] bg-white text-xs font-bold text-[#6B2E4C]"
                   >
@@ -6674,51 +7299,84 @@ export default function RseOsPage() {
                 </div>
 
                 {/* Payment Summary & Toggle (Strictly hidden when Pricing permission is OFF) */}
-                {currentPerms.canViewPricingAndInvoices && (
-                <div className="bg-[#F8F7F4] p-3 rounded-2xl border border-[#E5E5EA] space-y-2 text-xs">
-                  <div className="flex justify-between items-center text-2xs">
-                    <span className="font-semibold text-[#8E8E93]">૫૦% એડવાન્સ રકમ:</span>
-                    <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-bold">
-                      ₹{(selectedBookingForDetails.pricing?.advanceAmount || 0).toLocaleString("en-IN")}{" "}
-                      (જમા થયેલ ✓)
-                    </span>
-                  </div>
-                  <div className="flex justify-between items-center text-2xs">
-                    <span className="font-semibold text-[#8E8E93]">આખરી ૫૦% રકમ:</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const curPricing = selectedBookingForDetails.pricing || {
-                          advanceAmount: 0,
-                          finalAmount: 0,
-                          totalAmount: 0,
-                          advancePaid: true,
-                          finalPaid: false,
-                        };
-                        const updated = {
-                          ...selectedBookingForDetails,
-                          pricing: {
-                            ...curPricing,
-                            finalPaid: !curPricing.finalPaid,
-                          },
-                        };
-                        updateBooking(updated);
-                        setSelectedBookingForDetails(updated);
-                      }}
-                      className={`px-2.5 py-1 rounded-lg font-bold text-2xs border transition ${
-                        selectedBookingForDetails.pricing?.finalPaid
-                          ? "bg-emerald-100 text-emerald-800 border-emerald-300"
-                          : "bg-amber-100 text-amber-900 border-amber-300 hover:bg-amber-200"
-                      }`}
-                    >
-                      ₹{(selectedBookingForDetails.pricing?.finalAmount || 0).toLocaleString("en-IN")} -{" "}
-                      {selectedBookingForDetails.pricing?.finalPaid
-                        ? "ચુકવાઈ ગયેલ ✓"
-                        : "બાકી (ક્લિક કરી જમા કરો)"}
-                    </button>
-                  </div>
-                </div>
-                )}
+                {currentPerms.canViewPricingAndInvoices && (() => {
+                  const curSym =
+                    selectedBookingForDetails.region === "foreign" ||
+                    selectedBookingForDetails.pricing?.currency === "USD"
+                      ? "$"
+                      : "₹";
+                  const curPricing = selectedBookingForDetails.pricing || {
+                    advanceAmount: 0,
+                    finalAmount: 0,
+                    totalAmount: 0,
+                    advancePaid: false,
+                    finalPaid: false,
+                  };
+                  return (
+                    <div className="bg-[#F8F7F4] p-3 rounded-2xl border border-[#E5E5EA] space-y-2 text-xs">
+                      <div className="flex justify-between items-center text-2xs">
+                        <span className="font-semibold text-[#8E8E93]">૫૦% એડવાન્સ રકમ:</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextAdv = !curPricing.advancePaid;
+                            const nextStatus: BookingStatus =
+                              nextAdv && selectedBookingForDetails.status === "new_deposit_pending"
+                                ? "awaiting_footage"
+                                : selectedBookingForDetails.status;
+                            const updated: Booking = {
+                              ...selectedBookingForDetails,
+                              status: nextStatus,
+                              pricing: {
+                                ...curPricing,
+                                advancePaid: nextAdv,
+                              },
+                            };
+                            updateBooking(updated);
+                            setSelectedBookingForDetails(updated);
+                          }}
+                          className={`px-2.5 py-1 rounded-lg font-bold text-2xs border transition cursor-pointer ${
+                            curPricing.advancePaid
+                              ? "bg-emerald-100 text-emerald-800 border-emerald-300"
+                              : "bg-amber-100 text-amber-900 border-amber-300 hover:bg-amber-200"
+                          }`}
+                        >
+                          {curSym}
+                          {(curPricing.advanceAmount || 0).toLocaleString("en-IN")} -{" "}
+                          {curPricing.advancePaid ? "જમા થયેલ ✓" : "બાકી (ક્લિક કરી જમા કરો)"}
+                        </button>
+                      </div>
+                      <div className="flex justify-between items-center text-2xs">
+                        <span className="font-semibold text-[#8E8E93]">આખરી ૫૦% રકમ:</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const updated: Booking = {
+                              ...selectedBookingForDetails,
+                              pricing: {
+                                ...curPricing,
+                                finalPaid: !curPricing.finalPaid,
+                              },
+                            };
+                            updateBooking(updated);
+                            setSelectedBookingForDetails(updated);
+                          }}
+                          className={`px-2.5 py-1 rounded-lg font-bold text-2xs border transition cursor-pointer ${
+                            curPricing.finalPaid
+                              ? "bg-emerald-100 text-emerald-800 border-emerald-300"
+                              : "bg-amber-100 text-amber-900 border-amber-300 hover:bg-amber-200"
+                          }`}
+                        >
+                          {curSym}
+                          {(curPricing.finalAmount || 0).toLocaleString("en-IN")} -{" "}
+                          {curPricing.finalPaid
+                            ? "ચુકવાઈ ગયેલ ✓"
+                            : "બાકી (ક્લિક કરી જમા કરો)"}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* Raw Footage Link */}
                 <div>
@@ -6766,9 +7424,14 @@ export default function RseOsPage() {
                           </button>
                         )}
                         <a
-                          href={getWhatsAppUrl(selectedBookingForDetails.phone, workMsg)}
+                          href={getWhatsAppUrl(
+                            selectedBookingForDetails.phone,
+                            workMsg,
+                            selectedBookingForDetails.region
+                          )}
                           target="_blank"
                           rel="noreferrer"
+                          onClick={() => logWhatsAppProgress(selectedBookingForDetails, workMsg)}
                           className="flex-1 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition flex items-center justify-center space-x-1.5 shadow-sm"
                         >
                           <Send className="h-3.5 w-3.5" />
@@ -6882,7 +7545,7 @@ export default function RseOsPage() {
                   onClick={() => setFrameIoInputModalBooking(null)}
                   className="px-3 py-1.5 rounded-xl border border-[#D1D1D6] text-xs"
                 >
-                  રદ્દ કરો
+                  રદ કરો
                 </button>
                 <button
                   type="button"
@@ -6999,33 +7662,51 @@ export default function RseOsPage() {
                 </p>
               </div>
 
-              <div className="divide-y divide-[#E5E5EA] font-mono text-xs">
-                <div className="py-2 flex justify-between">
-                  <span className="text-[#8E8E93]">બેઝિક માસિક પગાર:</span>
-                  <span className="font-bold text-[#1C1C1E]">
-                    ₹{selectedStaffForSlip.baseSalary.toLocaleString("en-IN")}
-                  </span>
-                </div>
-                <div className="py-2 flex justify-between">
-                  <span className="text-[#8E8E93]">હાજરી ભરેલ દિવસો:</span>
-                  <span className="font-bold text-emerald-800">
-                    {
-                      attendance.filter(
-                        (a) =>
-                          a.staffId === selectedStaffForSlip.id &&
-                          a.date.startsWith(new Date().toISOString().slice(0, 7))
-                      ).length
-                    }{" "}
-                    દિવસ
-                  </span>
-                </div>
-                <div className="py-2.5 flex justify-between font-bold text-sm bg-[#F8F7F4] px-2 rounded-xl">
-                  <span className="text-[#1C1C1E]">ચુકવવાપાત્ર રકમ (Net):</span>
-                  <span className="text-[#6B2E4C]">
-                    ₹{selectedStaffForSlip.baseSalary.toLocaleString("en-IN")}
-                  </span>
-                </div>
-              </div>
+              {(() => {
+                const slip = computeMonthlyPayrollSummary(
+                  selectedStaffForSlip,
+                  attendance,
+                  leaveRequests,
+                  holidays,
+                  todayIstStr
+                );
+                return (
+                  <div className="divide-y divide-[#E5E5EA] font-mono text-xs">
+                    <div className="py-2 flex justify-between">
+                      <span className="text-[#8E8E93]">બેઝિક માસિક પગાર ({slip.monthLabel}):</span>
+                      <span className="font-bold text-[#1C1C1E]">
+                        ₹{slip.baseSalary.toLocaleString("en-IN")}
+                      </span>
+                    </div>
+                    <div className="py-2 flex justify-between">
+                      <span className="text-[#8E8E93]">
+                        હાજરી ભરેલ દિવસો ({slip.workingDaysInMonth} માંથી):
+                      </span>
+                      <span className="font-bold text-emerald-800">{slip.presentDays} દિવસ</span>
+                    </div>
+                    <div className="py-2 flex justify-between">
+                      <span className="text-[#8E8E93]">મંજૂર રજા (1 Paid/માસ):</span>
+                      <span className="font-semibold text-[#1C1C1E]">
+                        {slip.approvedLeaveDays} દિવસ ({slip.unpaidLeaveDays} અવેતન)
+                      </span>
+                    </div>
+                    {slip.deductionAmount > 0 && (
+                      <div className="py-2 flex justify-between text-red-700">
+                        <span>ગેરહાજરી / કપાત:</span>
+                        <span className="font-bold">
+                          -₹{slip.deductionAmount.toLocaleString("en-IN")}
+                        </span>
+                      </div>
+                    )}
+                    <div className="py-2.5 flex justify-between font-bold text-sm bg-[#F8F7F4] px-2 rounded-xl">
+                      <span className="text-[#1C1C1E]">ચુકવવાપાત્ર રકમ (Net):</span>
+                      <span className="text-[#6B2E4C]">
+                        ₹{slip.netPayable.toLocaleString("en-IN")}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div className="flex justify-end space-x-2 pt-2 border-t border-[#E5E5EA]">
                 <button
@@ -7155,7 +7836,7 @@ export default function RseOsPage() {
                   onClick={() => setRescheduleModalBooking(null)}
                   className="px-3 py-1.5 rounded-xl border border-[#D1D1D6] text-xs"
                 >
-                  રદ્દ કરો
+                  રદ કરો
                 </button>
                 <button
                   type="button"
@@ -7209,6 +7890,22 @@ export default function RseOsPage() {
           onMarkPaid={(updated) => {
             updateInvoice(updated);
             setSelectedInvoiceForView(updated);
+            if (updated.bookingId && updated.status === "paid") {
+              const linked = bookings.find((b) => b.id === updated.bookingId);
+              if (linked) {
+                const nextStatus: BookingStatus =
+                  linked.status === "new_deposit_pending" ? "awaiting_footage" : linked.status;
+                updateBooking({
+                  ...linked,
+                  status: nextStatus,
+                  pricing: {
+                    ...linked.pricing,
+                    advancePaid: true,
+                    finalPaid: true,
+                  },
+                });
+              }
+            }
           }}
         />
       )}
@@ -7247,7 +7944,7 @@ export default function RseOsPage() {
                 onClick={() => setConfirmDialog(null)}
                 className="px-4 py-2 rounded-xl border border-[#D1D1D6] text-xs font-semibold text-[#1C1C1E] hover:bg-[#FAF9F6] cursor-pointer"
               >
-                રદ્દ કરો
+                રદ કરો
               </button>
               <button
                 type="button"
@@ -7262,6 +7959,35 @@ export default function RseOsPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* STAGE-MOVE INSTANT WHATSAPP + PAYMENT REMINDER SHEET */}
+      {pendingStageWhatsApp && currentPerms.canViewClientContacts && (
+        <StageMoveWhatsAppModal
+          booking={pendingStageWhatsApp.booking}
+          previousStatus={pendingStageWhatsApp.previousStatus}
+          client={findClientByPhone(pendingStageWhatsApp.booking.phone)}
+          canViewPricingAndInvoices={currentPerms.canViewPricingAndInvoices}
+          isSendingEmail={sendingEmailId === pendingStageWhatsApp.booking.id}
+          onSendWhatsAppDirect={(b, msg, langUsed) => {
+            logWhatsAppProgress(b, msg, langUsed);
+            setPendingStageWhatsApp(null);
+          }}
+          onSendWhatsAppGroup={(groupUrl, b, msg, langUsed) => {
+            sendToWhatsAppGroup(groupUrl, msg);
+            logWhatsAppProgress(b, msg, langUsed);
+            setPendingStageWhatsApp(null);
+          }}
+          onSendEmail={(b) => sendClientWorkLinkEmail(b)}
+          onToggleLanguage={(b, nextLang) => {
+            const updatedLangBooking = { ...b, clientLanguage: nextLang };
+            updateBooking(updatedLangBooking);
+            setPendingStageWhatsApp((cur) =>
+              cur ? { ...cur, booking: updatedLangBooking } : cur
+            );
+          }}
+          onDismiss={() => setPendingStageWhatsApp(null)}
+        />
       )}
 
       <div className="h-6 safe-bottom" />

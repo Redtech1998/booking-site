@@ -172,7 +172,7 @@ export default function TrackerModal({
                 </div>
               </div>
 
-              {trackedBooking.whatsappGroupUrl && (
+              {trackedBooking.whatsappGroupUrl && /^https?:\/\//i.test(trackedBooking.whatsappGroupUrl) && (
                 <div className="pt-2 border-t border-[#e5e5e5]">
                   <a
                     href={trackedBooking.whatsappGroupUrl}
@@ -186,7 +186,7 @@ export default function TrackerModal({
                 </div>
               )}
 
-              {trackedBooking.frameIoLink && (
+              {trackedBooking.frameIoLink && /^https?:\/\//i.test(trackedBooking.frameIoLink) && (
                 <div className="pt-2 border-t border-[#e5e5e5]">
                   <a
                     href={trackedBooking.frameIoLink}

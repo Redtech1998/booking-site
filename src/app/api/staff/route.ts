@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { StaffMember } from "@/types";
-import { STAFF as SEED_STAFF } from "@/data/seed";
 import fs from "fs";
 import path from "path";
+import { StaffMember } from "@/types";
 import {
   isMongoConfigured,
   fetchStaffFromMongo,
@@ -10,75 +9,87 @@ import {
   deleteStaffMemberFromMongo,
   syncAllStaffToMongo,
 } from "@/lib/mongodb";
-import { isAuthorizedStudioRequest, unauthorizedStudioResponse } from "@/lib/studioAuth";
+import { getInitialSeedStaff } from "@/lib/serverSeed";
+import { getStudioCorsHeaders } from "@/lib/studioAuth";
+import { requireStudioPermission } from "@/lib/studioServerAuth";
 import { hashPassword, isHashedPassword } from "@/lib/passwordHash";
 
 const DATA_FILE = path.join(process.cwd(), "src/data/staff-live.json");
 const TMP_FILE = "/tmp/rse_staff_live.json";
 
 function loadStoredStaff(): StaffMember[] {
-  try {
-    if (fs.existsSync(DATA_FILE)) {
-      const data = fs.readFileSync(DATA_FILE, "utf-8");
-      const parsed = JSON.parse(data);
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-    }
-  } catch (_) {}
-
-  try {
-    if (fs.existsSync(TMP_FILE)) {
-      const data = fs.readFileSync(TMP_FILE, "utf-8");
-      const parsed = JSON.parse(data);
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-    }
-  } catch (_) {}
-
-  return [...SEED_STAFF];
+  for (const file of [DATA_FILE, TMP_FILE]) {
+    try {
+      if (fs.existsSync(file)) {
+        const parsed = JSON.parse(fs.readFileSync(file, "utf-8"));
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch (_) {}
+  }
+  return getInitialSeedStaff();
 }
 
 function saveStaff(staffList: StaffMember[]) {
-  try {
-    fs.writeFileSync(DATA_FILE, JSON.stringify(staffList, null, 2), "utf-8");
-  } catch (_) {}
-  try {
-    fs.writeFileSync(TMP_FILE, JSON.stringify(staffList, null, 2), "utf-8");
-  } catch (_) {}
+  for (const file of [DATA_FILE, TMP_FILE]) {
+    try {
+      fs.writeFileSync(file, JSON.stringify(staffList, null, 2), "utf-8");
+    } catch (_) {}
+  }
 }
 
-const CORS_HEADERS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization",
-  "Cache-Control": "no-store, no-cache, must-revalidate",
-};
-
-export async function OPTIONS() {
-  return new NextResponse(null, {
-    status: 200,
-    headers: CORS_HEADERS,
+function sanitizeStaffForViewer(
+  staffList: StaffMember[],
+  viewerId: string,
+  canManage: boolean
+): StaffMember[] {
+  return staffList.map((s) => {
+    if (canManage || s.id === viewerId) {
+      return { ...s, password: "" };
+    }
+    return {
+      id: s.id,
+      name: s.name,
+      email: "",
+      password: "",
+      role: s.role,
+      baseSalary: 0,
+      isActive: s.isActive,
+      isSuperAdmin: s.isSuperAdmin,
+    };
   });
 }
 
-function sanitizeStaff(staffList: StaffMember[]): StaffMember[] {
-  return staffList.map((s) => ({ ...s, password: "" }));
+export async function OPTIONS(req: NextRequest) {
+  return new NextResponse(null, {
+    status: 200,
+    headers: getStudioCorsHeaders(req, "GET, POST, DELETE, OPTIONS"),
+  });
 }
 
-// GET /api/staff -> returns all staff members with salaries from MongoDB Atlas (passwords stripped)
 export async function GET(req: NextRequest) {
-  if (!isAuthorizedStudioRequest(req)) return unauthorizedStudioResponse(CORS_HEADERS);
+  const cors = getStudioCorsHeaders(req, "GET, POST, DELETE, OPTIONS");
+  const auth = await requireStudioPermission(req, undefined, cors);
+  if (!auth.ok) return auth.response;
+  const { actor } = auth;
+  const canManage = actor.isSuperAdmin || actor.perms.canManageStaffAndSalary;
+
   if (isMongoConfigured()) {
     try {
       let mongoStaff = await fetchStaffFromMongo();
-      if (!mongoStaff || mongoStaff.length === 0) {
-        // Seed initial official team into MongoDB Atlas
-        await syncAllStaffToMongo(SEED_STAFF);
-        mongoStaff = SEED_STAFF;
+      if (mongoStaff && mongoStaff.length === 0) {
+        const seed = getInitialSeedStaff();
+        await syncAllStaffToMongo(seed);
+        mongoStaff = seed;
       }
       if (mongoStaff && Array.isArray(mongoStaff) && mongoStaff.length > 0) {
         saveStaff(mongoStaff);
         return NextResponse.json(
-          { staff: sanitizeStaff(mongoStaff), count: mongoStaff.length, source: "mongodb" },
-          { headers: CORS_HEADERS }
+          {
+            staff: sanitizeStaffForViewer(mongoStaff, actor.staffId, canManage),
+            count: mongoStaff.length,
+            source: "mongodb",
+          },
+          { headers: cors }
         );
       }
     } catch (_) {}
@@ -86,41 +97,57 @@ export async function GET(req: NextRequest) {
 
   const local = loadStoredStaff();
   return NextResponse.json(
-    { staff: sanitizeStaff(local), count: local.length, source: "local" },
-    { headers: CORS_HEADERS }
+    {
+      staff: sanitizeStaffForViewer(local, actor.staffId, canManage),
+      count: local.length,
+      source: "local",
+    },
+    { headers: cors }
   );
 }
 
-// POST /api/staff -> update staff member, salary, or add new staff
 export async function POST(req: NextRequest) {
-  if (!isAuthorizedStudioRequest(req)) return unauthorizedStudioResponse(CORS_HEADERS);
+  const cors = getStudioCorsHeaders(req, "GET, POST, DELETE, OPTIONS");
+  const auth = await requireStudioPermission(req, "canManageStaffAndSalary", cors);
+  if (!auth.ok) return auth.response;
+
   try {
     const body = await req.json();
-    
-    // Support either single member or bulk array
+    const current = loadStoredStaff();
+    const existingMongoList = isMongoConfigured() ? await fetchStaffFromMongo() : null;
+
     if (Array.isArray(body)) {
+      const processed: StaffMember[] = body.map((raw: StaffMember) => {
+        const existing = existingMongoList?.find((x) => x.id === raw.id) || current.find((x) => x.id === raw.id);
+        const trimmedNew = raw.password?.trim() || "";
+        const preservedPassword =
+          trimmedNew.length > 0
+            ? isHashedPassword(trimmedNew)
+              ? trimmedNew
+              : hashPassword(trimmedNew)
+            : existing?.password || "";
+        return { ...raw, password: preservedPassword };
+      });
       let savedToMongo = false;
       if (isMongoConfigured()) {
-        try {
-          savedToMongo = await syncAllStaffToMongo(body);
-        } catch (_) {}
+        savedToMongo = await syncAllStaffToMongo(processed).catch(() => false);
       }
-      saveStaff(body);
-      return NextResponse.json({ success: true, count: body.length, savedToMongo }, { headers: CORS_HEADERS });
+      saveStaff(processed);
+      return NextResponse.json(
+        { success: true, count: processed.length, savedToMongo },
+        { headers: cors }
+      );
     }
 
     const rawMember: StaffMember = body;
     if (!rawMember || !rawMember.id || !rawMember.name) {
       return NextResponse.json(
         { error: "Invalid staff member. ID and name required." },
-        { status: 400, headers: CORS_HEADERS }
+        { status: 400, headers: cors }
       );
     }
 
-    // Preserve existing hashed password when admin edits profile/permissions without typing a new password
-    const current = loadStoredStaff();
     const existingLocal = current.find((s) => s.id === rawMember.id);
-    const existingMongoList = isMongoConfigured() ? await fetchStaffFromMongo() : null;
     const existingMongo = existingMongoList?.find((s) => s.id === rawMember.id);
     const trimmedNew = rawMember.password?.trim() || "";
     const preservedPassword =
@@ -137,48 +164,43 @@ export async function POST(req: NextRequest) {
 
     let savedToMongo = false;
     if (isMongoConfigured()) {
-      try {
-        savedToMongo = await saveStaffMemberToMongo(member);
-      } catch (_) {}
+      savedToMongo = await saveStaffMemberToMongo(member).catch(() => false);
     }
 
     const idx = current.findIndex((s) => s.id === member.id);
-    if (idx >= 0) {
-      current[idx] = member;
-    } else {
-      current.push(member);
-    }
+    if (idx >= 0) current[idx] = member;
+    else current.push(member);
     saveStaff(current);
 
     return NextResponse.json(
       { success: true, member: { ...member, password: "" }, savedToMongo },
-      { status: 200, headers: CORS_HEADERS }
+      { status: 200, headers: cors }
     );
   } catch (err: any) {
     return NextResponse.json(
       { error: err?.message || "Failed to save staff member" },
-      { status: 500, headers: CORS_HEADERS }
+      { status: 500, headers: cors }
     );
   }
 }
 
-// DELETE /api/staff?id=xxx -> delete staff member from MongoDB Atlas and local cache
 export async function DELETE(req: NextRequest) {
-  if (!isAuthorizedStudioRequest(req)) return unauthorizedStudioResponse(CORS_HEADERS);
+  const cors = getStudioCorsHeaders(req, "GET, POST, DELETE, OPTIONS");
+  const auth = await requireStudioPermission(req, "canManageStaffAndSalary", cors);
+  if (!auth.ok) return auth.response;
+
   try {
     const id = req.nextUrl.searchParams.get("id");
     if (!id || id === "s1") {
       return NextResponse.json(
         { error: "Cannot delete Super Admin or missing staff id." },
-        { status: 400, headers: CORS_HEADERS }
+        { status: 400, headers: cors }
       );
     }
 
     let deletedFromMongo = false;
     if (isMongoConfigured()) {
-      try {
-        deletedFromMongo = await deleteStaffMemberFromMongo(id);
-      } catch (_) {}
+      deletedFromMongo = await deleteStaffMemberFromMongo(id).catch(() => false);
     }
 
     const current = loadStoredStaff().filter((s) => s.id !== id);
@@ -186,12 +208,12 @@ export async function DELETE(req: NextRequest) {
 
     return NextResponse.json(
       { success: true, id, deletedFromMongo },
-      { status: 200, headers: CORS_HEADERS }
+      { status: 200, headers: cors }
     );
   } catch (err: any) {
     return NextResponse.json(
       { error: err?.message || "Failed to delete staff member" },
-      { status: 500, headers: CORS_HEADERS }
+      { status: 500, headers: cors }
     );
   }
 }

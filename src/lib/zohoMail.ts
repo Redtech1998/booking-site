@@ -11,7 +11,9 @@ export interface SendMailOptions {
  * Sends an email via Zoho Mail SMTP using Nodemailer
  * Strictly reads credentials from environment variables.
  */
-export async function sendZohoEmail(options: SendMailOptions): Promise<{ success: boolean; message: string }> {
+export async function sendZohoEmail(
+  options: SendMailOptions
+): Promise<{ success: boolean; simulated?: boolean; message: string }> {
   const user = process.env.ZOHO_EMAIL || "Hello@rse-edit.com";
   const pass = process.env.ZOHO_PASSWORD;
   const host = process.env.ZOHO_HOST || "smtppro.zoho.in";
@@ -19,10 +21,11 @@ export async function sendZohoEmail(options: SendMailOptions): Promise<{ success
   const fromName = process.env.ZOHO_FROM_NAME || "RSE Post Production House";
 
   if (!pass) {
-    console.warn("⚠️ ZOHO_PASSWORD not set in .env.local. Email dispatch simulated.");
+    console.warn("⚠️ ZOHO_PASSWORD not set in .env.local. Email dispatch aborted.");
     return {
-      success: true,
-      message: "Zoho email simulated (Credentials not provided)",
+      success: false,
+      simulated: true,
+      message: "ZOHO_PASSWORD કન્ફિગર નથી (ઈમેઈલ મોકલાયો નથી)",
     };
   }
 
@@ -36,7 +39,7 @@ export async function sendZohoEmail(options: SendMailOptions): Promise<{ success
         pass,
       },
       tls: {
-        rejectUnauthorized: false,
+        rejectUnauthorized: true,
       },
     });
 

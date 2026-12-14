@@ -38,9 +38,11 @@ export function reconcileClientsFromBookings(
     const prev = byKey.get(key);
 
     const totalAmount = Number(b.pricing?.totalAmount || 0);
-    const advPaid = b.pricing?.advancePaid ? Number(b.pricing?.advanceAmount || 0) : 0;
-    const finPaid = b.pricing?.finalPaid ? Number(b.pricing?.finalAmount || 0) : 0;
-    const paid = Math.min(totalAmount, advPaid + finPaid);
+    const paymentsSum = Array.isArray(b.pricing?.payments) && b.pricing.payments.length > 0
+      ? b.pricing.payments.reduce((s, p) => s + (Number(p?.amount) || 0), 0)
+      : (b.pricing?.advancePaid ? Number(b.pricing?.advanceAmount || 0) : 0) +
+        (b.pricing?.finalPaid ? Number(b.pricing?.finalAmount || 0) : 0);
+    const paid = Math.min(totalAmount || paymentsSum, paymentsSum);
     const pending = Math.max(0, totalAmount - paid);
 
     if (prev) {

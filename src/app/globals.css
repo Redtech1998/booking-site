@@ -13,9 +13,9 @@
   --color-grey-mid: #4a4a4a;
   --color-grey-light: #e5e5e5;
   --gradient-primary: linear-gradient(135deg, #6b2e4c 0%, #a83d5b 100%);
-  --font-rse-sans: "Kohinoor Gujarati", "Gujarati Sangam MN", "Noto Sans Gujarati", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", sans-serif;
-  --font-rse-display: "Kohinoor Gujarati", "Gujarati Sangam MN", "Noto Sans Gujarati", -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", sans-serif;
-  --font-rse-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-rse-sans: var(--font-gujarati), var(--font-inter), "Noto Sans Gujarati", "Kohinoor Gujarati", "Gujarati Sangam MN", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+  --font-rse-display: var(--font-gujarati), var(--font-montserrat), "Noto Sans Gujarati", "Kohinoor Gujarati", "Gujarati Sangam MN", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-rse-mono: var(--font-jetbrains-mono), var(--font-gujarati), "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 @layer base {

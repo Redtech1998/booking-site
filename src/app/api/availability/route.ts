@@ -10,7 +10,13 @@ import {
   ServiceDefinition,
   isSameDayEditBooking,
 } from "@/data/servicesData";
-import { fetchBookingsFromMongo, fetchStudioSettingsFromMongo, isMongoConfigured } from "@/lib/mongodb";
+import {
+  fetchAvailabilityBookingsFromMongo,
+  fetchStudioSettingsFromMongo,
+  isMongoConfigured,
+} from "@/lib/mongodb";
+import { mergeAnnualFestivals } from "@/lib/annualFestivals";
+import { getIstTodayString, isBookingOccupyingCapacity } from "@/lib/slotCapacity";
 
 const DATA_FILE = path.join(process.cwd(), "src/data/bookings-live.json");
 const TMP_FILE = "/tmp/rse_bookings_live.json";
@@ -31,19 +37,19 @@ function formatYmd(d: Date): string {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
+  return `${y}-${m}-${d.getDate() ? String(d.getDate()).padStart(2, "0") : "01"}`;
 }
 
 export async function GET() {
   try {
-    let bookings: Booking[] = [];
-    let holidays: StudioHoliday[] = DEFAULT_HOLIDAYS;
+    let bookings: Partial<Booking>[] = [];
+    let holidays: StudioHoliday[] = mergeAnnualFestivals(DEFAULT_HOLIDAYS);
     let servicesCatalog: ServiceDefinition[] = ALL_SERVICES;
     let servicePrices: Record<string, number> | undefined;
 
     if (isMongoConfigured()) {
       const [mongoBookings, mongoSettings] = await Promise.all([
-        fetchBookingsFromMongo().catch(() => null),
+        fetchAvailabilityBookingsFromMongo().catch(() => null),
         fetchStudioSettingsFromMongo().catch(() => null),
       ]);
       if (Array.isArray(mongoBookings)) {
@@ -51,8 +57,8 @@ export async function GET() {
       } else {
         bookings = loadLocalBookings();
       }
-      if (mongoSettings?.holidays && Array.isArray(mongoSettings.holidays) && mongoSettings.holidays.length > 0) {
-        holidays = mongoSettings.holidays;
+      if (mongoSettings?.holidays && Array.isArray(mongoSettings.holidays)) {
+        holidays = mergeAnnualFestivals(mongoSettings.holidays);
       }
       if (Array.isArray(mongoSettings?.servicesCatalog) && mongoSettings.servicesCatalog.length > 0) {
         const dbIds = new Set(mongoSettings.servicesCatalog.map((s) => s.id));
@@ -76,7 +82,7 @@ export async function GET() {
       );
     }
 
-    // Build PII-free daily occupied slot count map
+    const todayIst = getIstTodayString();
     const occupiedByDate: Record<string, number> = {};
     const exclusiveSdeDates: Record<string, boolean> = {};
     let activeEditsCount = 0;
@@ -86,16 +92,11 @@ export async function GET() {
         activeEditsCount += 1;
       }
 
-      if (
-        !b.slotDate ||
-        b.status === "delivered_done" ||
-        b.status === "preview_sent" ||
-        b.status === "in_client_review"
-      ) {
+      if (!isBookingOccupyingCapacity(b as Booking, todayIst) || !b.slotDate) {
         continue;
       }
 
-      if (isSameDayEditBooking(b)) {
+      if (isSameDayEditBooking(b as Booking)) {
         occupiedByDate[b.slotDate] = STUDIO_CONFIG.DAILY_MAX_SLOTS;
         exclusiveSdeDates[b.slotDate] = true;
         continue;
@@ -112,7 +113,10 @@ export async function GET() {
         cursor.setDate(start.getDate() + offset);
         offset += 1;
         if (cursor.getDay() === 0) continue; // Studio closed on Sundays
-        const ymd = formatYmd(cursor);
+        const y = cursor.getFullYear();
+        const m = String(cursor.getMonth() + 1).padStart(2, "0");
+        const day = String(cursor.getDate()).padStart(2, "0");
+        const ymd = `${y}-${m}-${day}`;
         occupiedByDate[ymd] = (occupiedByDate[ymd] || 0) + 1;
         blockedDays += 1;
       }
@@ -131,7 +135,7 @@ export async function GET() {
       },
       {
         headers: {
-          "Cache-Control": "no-store, no-cache, must-revalidate",
+          "Cache-Control": "public, s-maxage=10, stale-while-revalidate=20",
         },
       }
     );

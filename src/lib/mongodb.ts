@@ -6,18 +6,39 @@ const uri = process.env.MONGODB_URI || "";
 
 let client: MongoClient | null = null;
 let clientPromise: Promise<MongoClient> | null = null;
+let connectedUri: string | null = null;
+let indexesEnsured = false;
 
 declare global {
   var _mongoClientPromise: Promise<MongoClient> | undefined;
+  var _mongoConnectedUri: string | undefined;
 }
 
 export function isMongoConfigured(): boolean {
   return !!process.env.MONGODB_URI && process.env.MONGODB_URI.startsWith("mongodb");
 }
 
+export function resetMongoClient(): void {
+  if (client) {
+    client.close().catch(() => {});
+  }
+  client = null;
+  clientPromise = null;
+  connectedUri = null;
+  indexesEnsured = false;
+  if (typeof global !== "undefined") {
+    global._mongoClientPromise = undefined;
+    global._mongoConnectedUri = undefined;
+  }
+}
+
 export async function getMongoClient(): Promise<MongoClient | null> {
   const currentUri = process.env.MONGODB_URI;
   if (!currentUri || !currentUri.startsWith("mongodb")) return null;
+
+  if ((connectedUri && connectedUri !== currentUri) || (global._mongoConnectedUri && global._mongoConnectedUri !== currentUri)) {
+    resetMongoClient();
+  }
 
   try {
     if (process.env.NODE_ENV === "development") {
@@ -25,7 +46,9 @@ export async function getMongoClient(): Promise<MongoClient | null> {
         client = new MongoClient(currentUri, {
           serverSelectionTimeoutMS: 10000,
           connectTimeoutMS: 10000,
+          family: 4,
         });
+        global._mongoConnectedUri = currentUri;
         global._mongoClientPromise = client.connect();
       }
       return await global._mongoClientPromise;
@@ -34,18 +57,16 @@ export async function getMongoClient(): Promise<MongoClient | null> {
         client = new MongoClient(currentUri, {
           serverSelectionTimeoutMS: 10000,
           connectTimeoutMS: 10000,
+          family: 4,
         });
+        connectedUri = currentUri;
         clientPromise = client.connect();
       }
       const c = await clientPromise;
       return c;
     }
   } catch (err) {
-    client = null;
-    clientPromise = null;
-    if (typeof global !== "undefined" && global._mongoClientPromise) {
-      global._mongoClientPromise = undefined;
-    }
+    resetMongoClient();
     console.warn("MongoDB connection failed, falling back to local storage:", err);
     return null;
   }
@@ -54,7 +75,69 @@ export async function getMongoClient(): Promise<MongoClient | null> {
 export async function getMongoDb(dbName = "rse_studio"): Promise<Db | null> {
   const c = await getMongoClient();
   if (!c) return null;
-  return c.db(dbName);
+  const db = c.db(dbName);
+  if (!indexesEnsured) {
+    indexesEnsured = true;
+    Promise.allSettled([
+      db.collection("bookings").createIndex({ id: 1 }, { unique: true, background: true }),
+      db.collection("bookings").createIndex({ slotDate: 1, status: 1 }, { background: true }),
+      db.collection("bookings").createIndex({ code: 1 }, { background: true }),
+      db.collection("invoices").createIndex({ id: 1 }, { unique: true, background: true }),
+      db.collection("invoices").createIndex({ invoiceNumber: 1 }, { background: true }),
+      db.collection("staff").createIndex({ id: 1 }, { unique: true, background: true }),
+      db.collection("clients").createIndex({ id: 1 }, { unique: true, background: true }),
+    ]).catch(() => {});
+  }
+  return db;
+}
+
+export async function fetchAvailabilityBookingsFromMongo(): Promise<
+  Pick<
+    Booking,
+    | "id"
+    | "slotDate"
+    | "editorDays"
+    | "delayDays"
+    | "status"
+    | "serviceId"
+    | "serviceIds"
+    | "packageType"
+    | "deliveryMethod"
+    | "ssdStatus"
+    | "footageSkippedAt"
+  >[] | null
+> {
+  try {
+    const db = await getMongoDb();
+    if (!db) return null;
+    const docs = await db
+      .collection<Booking>("bookings")
+      .find(
+        {
+          status: { $nin: ["delivered_done", "preview_sent", "in_client_review"] },
+        },
+        {
+          projection: {
+            _id: 0,
+            id: 1,
+            slotDate: 1,
+            editorDays: 1,
+            delayDays: 1,
+            status: 1,
+            serviceId: 1,
+            serviceIds: 1,
+            packageType: 1,
+            deliveryMethod: 1,
+            ssdStatus: 1,
+            footageSkippedAt: 1,
+          },
+        }
+      )
+      .toArray();
+    return docs as any;
+  } catch {
+    return null;
+  }
 }
 
 export async function fetchBookingsFromMongo(): Promise<Booking[] | null> {
@@ -335,6 +418,7 @@ export interface PersistedStudioSettings {
   servicePrices?: Record<string, number>;
   servicesCatalog?: ServiceDefinition[];
   holidays?: StudioHoliday[];
+  annualFestivalsBootstrappedYears?: number[];
   lastMorningDigestDate?: string;
   lastEveningDigestDate?: string;
   updatedAt?: string;

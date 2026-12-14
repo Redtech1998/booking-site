@@ -61,6 +61,7 @@ export interface Client {
   customerType: "new" | "existing";
   country?: string;
   city?: string;
+  clientLanguage?: ClientLanguage;
   whatsappGroupUrl?: string; // Dedicated WhatsApp Group Link
   preferredLutStyle?: string;
   notes?: string;
@@ -77,6 +78,7 @@ export interface Client {
 export type BookingSource = "website" | "manual";
 export type RegionType = "indian" | "foreign";
 export type DeliveryMethod = "courier" | "online";
+export type ClientLanguage = "gu" | "en";
 
 export type BookingStatus =
   | "new_deposit_pending" // 1. New / 50% Advance Pending
@@ -89,6 +91,15 @@ export type BookingStatus =
   | "ready_for_final"     // 7. Balance 50% Due before final release
   | "delivered_done";     // 8. Final Delivery Done & Archived
 
+export interface BookingPaymentRecord {
+  id: string;
+  date: string;
+  amount: number;
+  mode: string;
+  type: "advance" | "partial" | "final" | "discount";
+  note?: string;
+}
+
 export interface BookingPricing {
   totalAmount: number;
   advanceAmount: number;
@@ -96,6 +107,7 @@ export interface BookingPricing {
   advancePaid: boolean;
   finalPaid: boolean;
   currency: "INR" | "USD" | "GBP" | "EUR";
+  payments?: BookingPaymentRecord[];
 }
 
 export interface ReminderLog {
@@ -139,6 +151,7 @@ export interface Booking {
   email: string;
   country?: string;
   city?: string;
+  clientLanguage?: ClientLanguage;
   whatsappGroupUrl?: string;
 
   // Key Dates
@@ -209,6 +222,8 @@ export interface Booking {
   // Delay & Reschedule Tracking
   delayDays?: number;            // Extra delay days cascaded from OS
   rescheduledReason?: string;
+  footageSkippedAt?: string;     // Set when slotDate passes without footage (auto Data Waiting)
+  footageSkippedCount?: number;
   reminderHistory?: ReminderLog[];
 
   createdAt: string;
@@ -263,6 +278,7 @@ export interface Invoice {
   subtotal: number;
   discount: number;
   gstPercent?: number;          // e.g. 0 or 18
+  taxMode?: "cgst_sgst" | "igst" | "export_lut";
   taxAmount?: number;           // If GST applicable
   previousBalance?: number;     // Previous pending balance carried from older invoices/slots
   totalAmount: number;
@@ -292,6 +308,7 @@ export type ActivityEventType =
   | "revision_logged"
   | "payment_recorded"
   | "email_sent"
+  | "whatsapp_sent"
   | "booking_updated"
   | "booking_deleted";
 

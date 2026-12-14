@@ -1,9 +1,16 @@
 import crypto from "crypto";
 import { NextRequest } from "next/server";
+import { Role } from "@/types";
 
 export const STUDIO_COOKIE_NAME = "rse_os_token";
 
-function getSigningSecret(): string {
+export interface SessionClaims {
+  sub?: string;
+  role?: Role;
+  exp: number;
+}
+
+export function getSigningSecret(): string {
   return (
     process.env.STUDIO_AUTH_SECRET ||
     process.env.ZOHO_PASSWORD ||
@@ -13,10 +20,23 @@ function getSigningSecret(): string {
 }
 
 /**
- * Creates an HMAC-SHA256 signed session cookie valid for 16 hours.
+ * Creates an HMAC-SHA256 signed session cookie carrying staffId & role claims (16h TTL).
  */
-export function createSignedSessionToken(): string {
+export function createSignedSessionToken(identity?: { staffId: string; role: Role }): string {
   const exp = Date.now() + 16 * 3600 * 1000;
+  if (identity?.staffId) {
+    const body = Buffer.from(
+      JSON.stringify({ sub: identity.staffId, role: identity.role, exp }),
+      "utf-8"
+    ).toString("base64url");
+    const payload = `rse_v3.${body}`;
+    const sig = crypto
+      .createHmac("sha256", getSigningSecret())
+      .update(payload)
+      .digest("hex");
+    return `${payload}.${sig}`;
+  }
+
   const payload = `rse_v2.${exp}`;
   const sig = crypto
     .createHmac("sha256", getSigningSecret())
@@ -25,29 +45,53 @@ export function createSignedSessionToken(): string {
   return `${payload}.${sig}`;
 }
 
-export function verifySignedSessionToken(token?: string | null): boolean {
-  if (!token || typeof token !== "string") return false;
+export function parseAndVerifySessionToken(token?: string | null): SessionClaims | null {
+  if (!token || typeof token !== "string") return null;
   const parts = token.split(".");
-  if (parts.length !== 3 || parts[0] !== "rse_v2") return false;
+  if (parts.length !== 3) return null;
 
-  const exp = Number(parts[1]);
-  if (!Number.isFinite(exp) || Date.now() > exp) return false;
+  const [ver, rawPayload, rawSig] = parts;
+  if (ver !== "rse_v3" && ver !== "rse_v2") return null;
 
   const expectedSig = crypto
     .createHmac("sha256", getSigningSecret())
-    .update(`${parts[0]}.${parts[1]}`)
+    .update(`${ver}.${rawPayload}`)
     .digest("hex");
 
   try {
-    const a = Buffer.from(parts[2], "hex");
+    const a = Buffer.from(rawSig, "hex");
     const b = Buffer.from(expectedSig, "hex");
-    return a.length === b.length && crypto.timingSafeEqual(a, b);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
   } catch {
-    return false;
+    return null;
+  }
+
+  if (ver === "rse_v2") {
+    const exp = Number(rawPayload);
+    if (!Number.isFinite(exp) || Date.now() > exp) return null;
+    return { exp };
+  }
+
+  try {
+    const decoded = JSON.parse(Buffer.from(rawPayload, "base64url").toString("utf-8"));
+    const exp = Number(decoded?.exp);
+    if (!Number.isFinite(exp) || Date.now() > exp) return null;
+    if (typeof decoded?.sub !== "string" || !decoded.sub) return null;
+    return {
+      sub: decoded.sub,
+      role: decoded.role,
+      exp,
+    };
+  } catch {
+    return null;
   }
 }
 
-function extractCookieToken(req: NextRequest | Request): string | null {
+export function verifySignedSessionToken(token?: string | null): boolean {
+  return parseAndVerifySessionToken(token) !== null;
+}
+
+export function extractCookieToken(req: NextRequest | Request): string | null {
   if ("cookies" in req && typeof req.cookies?.get === "function") {
     const c = req.cookies.get(STUDIO_COOKIE_NAME)?.value;
     if (c) return c;
@@ -57,37 +101,87 @@ function extractCookieToken(req: NextRequest | Request): string | null {
   return match ? decodeURIComponent(match[1]) : null;
 }
 
+export function isValidSyncSecretHeader(req: NextRequest | Request): boolean {
+  const secret = process.env.STUDIO_SYNC_SECRET;
+  const provided = req.headers.get("x-rse-studio-sync");
+  if (!secret || !provided) return false;
+  try {
+    const a = Buffer.from(secret, "utf-8");
+    const b = Buffer.from(provided, "utf-8");
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Checks whether an incoming request originates from the local studio network
- * or carries a valid signed RSE OS session cookie.
+ * Checks whether an incoming request carries a valid signed RSE OS session cookie
+ * (or verified server-to-server sync secret). Never trusts spoofable Host headers.
  */
 export function isAuthorizedStudioRequest(req: NextRequest | Request): boolean {
-  const host = req.headers.get("host") || "";
-  const isLocalNetwork =
-    host.includes("localhost") ||
-    host.includes("127.0.0.1") ||
-    host.includes(".local") ||
-    host.startsWith("192.168.") ||
-    host.startsWith("10.") ||
-    /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(host);
-
-  if (isLocalNetwork) return true;
-
+  if (isValidSyncSecretHeader(req)) return true;
   const token = extractCookieToken(req);
   return verifySignedSessionToken(token);
 }
 
-export function unauthorizedStudioResponse(headers?: Record<string, string>) {
-  return new Response(
-    JSON.stringify({ success: false, error: "Unauthorized studio request." }),
-    {
-      status: 403,
-      headers: {
-        "Content-Type": "application/json",
-        ...(headers || {}),
-      },
+export function unauthorizedStudioResponse(
+  headers?: Record<string, string>,
+  status: number = 403,
+  message: string = "Unauthorized studio request."
+) {
+  return new Response(JSON.stringify({ success: false, error: message }), {
+    status,
+    headers: {
+      "Content-Type": "application/json",
+      ...(headers || {}),
+    },
+  });
+}
+
+export function sanitizeHttpUrl(url?: unknown): string | undefined {
+  if (typeof url !== "string") return undefined;
+  const trimmed = url.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.toString();
     }
-  );
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const ALLOWED_ORIGINS = new Set([
+  "https://book.rsegnr.in",
+  "https://rsegnr.in",
+  "https://www.rsegnr.in",
+  "http://localhost:3100",
+  "http://127.0.0.1:3100",
+  "http://localhost:3000",
+  "http://127.0.0.1:3000",
+]);
+
+export function getStudioCorsHeaders(
+  req?: NextRequest | Request,
+  methods: string = "GET, POST, DELETE, OPTIONS",
+  extraHeaders: string = "Content-Type, Authorization"
+): Record<string, string> {
+  const origin = req?.headers?.get("origin") || "";
+  const allowedOrigin =
+    origin && (ALLOWED_ORIGINS.has(origin) || origin.endsWith(".vercel.app"))
+      ? origin
+      : "https://book.rsegnr.in";
+
+  return {
+    "Access-Control-Allow-Origin": allowedOrigin,
+    "Access-Control-Allow-Credentials": "true",
+    "Access-Control-Allow-Methods": methods,
+    "Access-Control-Allow-Headers": extraHeaders,
+    "Cache-Control": "no-store, no-cache, must-revalidate",
+    Vary: "Origin",
+  };
 }
 
 export function escapeHtml(str: unknown): string {

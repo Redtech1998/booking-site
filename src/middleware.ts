@@ -1,75 +1,124 @@
 import { NextRequest, NextResponse } from "next/server";
 
-export function middleware(req: NextRequest) {
-  const host = req.headers.get("host") || "";
+const STUDIO_COOKIE_NAME = "rse_os_token";
+
+function getSigningSecret(): string {
+  return (
+    process.env.STUDIO_AUTH_SECRET ||
+    process.env.ZOHO_PASSWORD ||
+    process.env.MONGODB_URI ||
+    "rse_gandhinagar_2026_hmac_fallback"
+  );
+}
+
+function hexToBytes(hex: string): Uint8Array | null {
+  if (!hex || hex.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(hex)) return null;
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function decodeBase64Url(str: string): string {
+  const b64 = str.replace(/-/g, "+").replace(/_/g, "/");
+  const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+  const bin = atob(padded);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+async function verifySessionTokenEdge(token?: string | null): Promise<boolean> {
+  if (!token || typeof token !== "string") return false;
+  const parts = token.split(".");
+  if (parts.length !== 3) return false;
+  const [ver, rawPayload, rawSig] = parts;
+  if (ver !== "rse_v3" && ver !== "rse_v2") return false;
+
+  const sigBytes = hexToBytes(rawSig);
+  if (!sigBytes) return false;
+
+  try {
+    const encoder = new TextEncoder();
+    const key = await crypto.subtle.importKey(
+      "raw",
+      encoder.encode(getSigningSecret()),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["verify"]
+    );
+    const sigBuffer = new ArrayBuffer(sigBytes.length);
+    new Uint8Array(sigBuffer).set(sigBytes);
+    const ok = await crypto.subtle.verify(
+      "HMAC",
+      key,
+      sigBuffer,
+      encoder.encode(`${ver}.${rawPayload}`)
+    );
+    if (!ok) return false;
+
+    if (ver === "rse_v2") {
+      const exp = Number(rawPayload);
+      return Number.isFinite(exp) && Date.now() <= exp;
+    }
+
+    const decoded = JSON.parse(decodeBase64Url(rawPayload));
+    const exp = Number(decoded?.exp);
+    return Number.isFinite(exp) && Date.now() <= exp && typeof decoded?.sub === "string";
+  } catch {
+    return false;
+  }
+}
+
+const STATIC_EXACT = new Set([
+  "/favicon.ico",
+  "/icon.png",
+  "/rse-logo.png",
+  "/manifest.webmanifest",
+  "/manifest-os.json",
+  "/sw.js",
+  "/robots.txt",
+  "/sitemap.xml",
+]);
+
+const PROTECTED_API_PREFIXES = [
+  "/api/staff",
+  "/api/invoices",
+  "/api/clients",
+  "/api/attendance",
+  "/api/leaves",
+  "/api/studio-settings",
+  "/api/ai",
+  "/api/activities",
+  "/api/database-config",
+  "/api/auth/me",
+];
+
+export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
 
-  // Bypass static assets
-  if (
-    pathname.startsWith("/_next") ||
-    pathname.includes(".") // static assets like .png, .ico, .svg
-  ) {
+  if (pathname.startsWith("/_next") || STATIC_EXACT.has(pathname)) {
     return NextResponse.next();
   }
 
-  // Check if accessing from local network or studio machine (Mac, iPhone, iPad on local Wi-Fi)
-  const isLocalNetwork =
-    host.includes("localhost") ||
-    host.includes("127.0.0.1") ||
-    host.includes(".local") ||
-    host.startsWith("192.168.") ||
-    host.startsWith("10.") ||
-    /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(host);
-
-  // Check for passcode authorization for remote Apple devices (iPhone/iPad/Mac)
-  const urlPass = req.nextUrl.searchParams.get("pin") || req.nextUrl.searchParams.get("pass");
-  const hasPassAuth = urlPass === "rse2026" || urlPass === "8866";
-  const authCookie = req.cookies.get("rse_os_token")?.value;
-  const isAuthorizedRemote = authCookie === "rse_studio_keyur" || hasPassAuth;
-
-  const canAccessOS = isLocalNetwork || isAuthorizedRemote;
-
-  // 1. Strictly isolate OS and internal Studio APIs from unauthorized public web visitors
-  if (!canAccessOS) {
-    if (pathname.startsWith("/os")) {
-      const url = req.nextUrl.clone();
-      url.pathname = "/";
-      return NextResponse.redirect(url);
-    }
-
-    // Protect internal Studio management APIs from public web access
-    if (
-      pathname.startsWith("/api/staff") ||
-      pathname.startsWith("/api/invoices") ||
-      pathname.startsWith("/api/clients") ||
-      pathname.startsWith("/api/attendance") ||
-      pathname.startsWith("/api/leaves") ||
-      pathname.startsWith("/api/studio-settings") ||
-      pathname.startsWith("/api/ai")
-    ) {
+  // Note: `/os` HTML shell always renders cleanly so remote staff can reach the Email+Password login screen;
+  // all private studio APIs enforce HMAC session cookies + server RBAC.
+  const isProtectedApi = PROTECTED_API_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+  if (isProtectedApi) {
+    const token = req.cookies.get(STUDIO_COOKIE_NAME)?.value;
+    const valid = await verifySessionTokenEdge(token);
+    if (!valid) {
       return new NextResponse(
-        JSON.stringify({ error: "Access denied. Internal studio endpoint." }),
-        { status: 403, headers: { "Content-Type": "application/json" } }
+        JSON.stringify({ success: false, error: "Authentication required. Internal studio endpoint." }),
+        { status: 401, headers: { "Content-Type": "application/json" } }
       );
     }
-  }
-
-  // If newly authorized via URL pass, set persistent cookie for future visits
-  if (hasPassAuth) {
-    const res = NextResponse.next();
-    res.cookies.set("rse_os_token", "rse_studio_keyur", {
-      path: "/",
-      maxAge: 60 * 60 * 24 * 365, // 1 year
-      sameSite: "lax",
-    });
-    return res;
   }
 
   return NextResponse.next();
 }
 
 export const config = {
-  matcher: [
-    "/((?!_next/static|_next/image|favicon.ico).*)",
-  ],
+  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
 };

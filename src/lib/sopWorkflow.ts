@@ -114,9 +114,9 @@ export function buildInitialSopSteps(
       booking.status === "in_client_review" ||
       booking.status === "ready_for_final"
     ) {
-      initialStatus = s.id === "delivery_feedback" ? "in_progress" : "done";
+      initialStatus = s.id === "delivery_feedback" || s.id === "sde_deliver" ? "in_progress" : "done";
     } else if (booking.status === "in_revision") {
-      initialStatus = s.id === "delivery_feedback" ? "in_progress" : "done";
+      initialStatus = s.id === "delivery_feedback" || s.id === "sde_deliver" ? "in_progress" : "done";
     } else if (booking.status === "in_edit_polish" && s.group === "prep") {
       initialStatus = "done";
     } else if (booking.status === "in_selection_cut" && s.order <= 2) {

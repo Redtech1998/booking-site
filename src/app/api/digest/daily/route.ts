@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from "next/server";
 import fs from "fs";
 import path from "path";
 import { Booking, StaffMember, StudioActivityLog } from "@/types";
-import { STAFF as SEED_STAFF } from "@/data/seed";
 import {
   isMongoConfigured,
   fetchBookingsFromMongo,
@@ -11,24 +10,42 @@ import {
   fetchStudioSettingsFromMongo,
   saveStudioSettingsToMongo,
 } from "@/lib/mongodb";
+import { getInitialSeedStaff } from "@/lib/serverSeed";
 import { dispatchDailyDigestEmails, DigestMode, getIstHourMinute } from "@/lib/dailyDigest";
-import { isAuthorizedStudioRequest, unauthorizedStudioResponse } from "@/lib/studioAuth";
+import { unauthorizedStudioResponse } from "@/lib/studioAuth";
+import { resolveStudioActor } from "@/lib/studioServerAuth";
+
+const SETTINGS_FILE = path.join(process.cwd(), "src/data/studio-settings-live.json");
+const SETTINGS_TMP = "/tmp/rse_studio_settings_live.json";
 
 function loadJson<T>(filename: string, fallback: T): T {
-  try {
-    const p = path.join(process.cwd(), "src/data", filename);
-    if (fs.existsSync(p)) {
-      return JSON.parse(fs.readFileSync(p, "utf-8")) as T;
-    }
-  } catch {}
+  for (const base of [path.join(process.cwd(), "src/data", filename), `/tmp/rse_${filename.replace("-live.json", "_live.json")}`]) {
+    try {
+      if (fs.existsSync(base)) {
+        return JSON.parse(fs.readFileSync(base, "utf-8")) as T;
+      }
+    } catch {}
+  }
   return fallback;
 }
 
-function isDigestAuthorized(req: NextRequest): boolean {
-  if (isAuthorizedStudioRequest(req)) return true;
-  if (req.headers.get("x-vercel-cron")) return true;
+function saveLocalSettings(settings: any) {
+  for (const file of [SETTINGS_FILE, SETTINGS_TMP]) {
+    try {
+      fs.writeFileSync(file, JSON.stringify(settings, null, 2), "utf-8");
+    } catch {}
+  }
+}
+
+async function isDigestAuthorized(req: NextRequest): Promise<boolean> {
   const cronSecret = process.env.CRON_SECRET;
-  if (cronSecret && req.headers.get("authorization") === `Bearer ${cronSecret}`) return true;
+  if (cronSecret && req.headers.get("authorization") === `Bearer ${cronSecret}`) {
+    return true;
+  }
+  const actor = await resolveStudioActor(req);
+  if (actor && (actor.isSuperAdmin || actor.perms.canManageSettings || actor.perms.canViewAllBookings)) {
+    return true;
+  }
   return false;
 }
 
@@ -38,7 +55,7 @@ async function runDigest(modeParam: string | null, force = false) {
   let bookings: Booking[] = [];
   let staff: StaffMember[] = [];
   let activities: StudioActivityLog[] = [];
-  let settings: any = { id: "default" };
+  let settings: any = loadJson("studio-settings-live.json", { id: "default" });
 
   if (isMongoConfigured()) {
     const [mb, ms, ma, mst] = await Promise.all([
@@ -48,19 +65,18 @@ async function runDigest(modeParam: string | null, force = false) {
       fetchStudioSettingsFromMongo().catch(() => null),
     ]);
     bookings = mb || loadJson<Booking[]>("bookings-live.json", []);
-    staff = ms || loadJson<StaffMember[]>("staff-live.json", SEED_STAFF);
+    staff = ms || loadJson<StaffMember[]>("staff-live.json", getInitialSeedStaff());
     activities = ma || loadJson<StudioActivityLog[]>("activities-live.json", []);
     if (mst) settings = mst;
   } else {
     bookings = loadJson<Booking[]>("bookings-live.json", []);
-    staff = loadJson<StaffMember[]>("staff-live.json", SEED_STAFF);
+    staff = loadJson<StaffMember[]>("staff-live.json", getInitialSeedStaff());
     activities = loadJson<StudioActivityLog[]>("activities-live.json", []);
   }
 
   let resolvedMode: DigestMode | null =
     modeParam === "morning" || modeParam === "evening" ? modeParam : null;
 
-  // Auto mode checks current IST clock (Morning >= 09:30 & < 14:00, Evening >= 20:30)
   if (!resolvedMode) {
     const totalMinutes = hour * 60 + minute;
     if (totalMinutes >= 9 * 60 + 30 && totalMinutes < 14 * 60 && settings.lastMorningDigestDate !== ymd) {
@@ -95,31 +111,36 @@ async function runDigest(modeParam: string | null, force = false) {
     activities,
   });
 
+  const updatedSettings = {
+    ...settings,
+    id: "default",
+    ...(resolvedMode === "morning"
+      ? { lastMorningDigestDate: ymd }
+      : { lastEveningDigestDate: ymd }),
+    updatedAt: new Date().toISOString(),
+  };
+
   if (isMongoConfigured()) {
-    const updatedSettings = {
-      ...settings,
-      ...(resolvedMode === "morning"
-        ? { lastMorningDigestDate: ymd }
-        : { lastEveningDigestDate: ymd }),
-    };
-    delete updatedSettings.id;
-    await saveStudioSettingsToMongo(updatedSettings).catch(() => false);
+    const copy = { ...updatedSettings };
+    delete copy.id;
+    await saveStudioSettingsToMongo(copy).catch(() => false);
   }
+  saveLocalSettings(updatedSettings);
 
   return NextResponse.json({ success: true, skipped: false, ...result });
 }
 
 export async function GET(req: NextRequest) {
-  if (!isDigestAuthorized(req)) return unauthorizedStudioResponse();
+  if (!(await isDigestAuthorized(req))) return unauthorizedStudioResponse();
   const mode = req.nextUrl.searchParams.get("mode");
   const force = req.nextUrl.searchParams.get("force") === "true";
   return runDigest(mode, force);
 }
 
 export async function POST(req: NextRequest) {
-  if (!isDigestAuthorized(req)) return unauthorizedStudioResponse();
+  if (!(await isDigestAuthorized(req))) return unauthorizedStudioResponse();
   const body = await req.json().catch(() => ({}));
   const mode = typeof body?.mode === "string" ? body.mode : null;
-  const force = body?.force !== false; // Manual POST forces immediate send by default
+  const force = body?.force !== false;
   return runDigest(mode, force);
 }

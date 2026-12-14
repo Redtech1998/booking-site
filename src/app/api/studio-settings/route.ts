@@ -7,7 +7,10 @@ import {
   saveStudioSettingsToMongo,
   PersistedStudioSettings,
 } from "@/lib/mongodb";
-import { isAuthorizedStudioRequest, unauthorizedStudioResponse } from "@/lib/studioAuth";
+import { getStudioCorsHeaders } from "@/lib/studioAuth";
+import { requireStudioPermission } from "@/lib/studioServerAuth";
+import { getIstCurrentYear, mergeAnnualFestivals } from "@/lib/annualFestivals";
+import { DEFAULT_HOLIDAYS } from "@/data/servicesData";
 
 const DATA_FILE = path.join(process.cwd(), "src/data/studio-settings-live.json");
 const TMP_FILE = "/tmp/rse_studio_settings_live.json";
@@ -32,44 +35,76 @@ function saveLocalSettings(settings: PersistedStudioSettings) {
   }
 }
 
-const CORS_HEADERS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization",
-  "Cache-Control": "no-store, no-cache, must-revalidate",
-};
-
-export async function OPTIONS() {
-  return new NextResponse(null, { status: 200, headers: CORS_HEADERS });
+export async function OPTIONS(req: NextRequest) {
+  return new NextResponse(null, {
+    status: 200,
+    headers: getStudioCorsHeaders(req, "GET, POST, OPTIONS"),
+  });
 }
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const cors = getStudioCorsHeaders(req, "GET, POST, OPTIONS");
+  const auth = await requireStudioPermission(req, undefined, cors);
+  if (!auth.ok) return auth.response;
+
+  const baseYear = getIstCurrentYear();
+  const targetYears = Array.from(new Set([baseYear, baseYear + 1, Math.max(baseYear + 2, 2027)]));
+
+  let settings: PersistedStudioSettings = loadLocalSettings();
+  let source: "mongodb" | "local" = "local";
+
   if (isMongoConfigured()) {
     try {
       const mongoSettings = await fetchStudioSettingsFromMongo();
       if (mongoSettings) {
-        saveLocalSettings(mongoSettings);
-        return NextResponse.json(
-          { settings: mongoSettings, source: "mongodb" },
-          { headers: CORS_HEADERS }
-        );
+        settings = mongoSettings;
+        source = "mongodb";
       }
     } catch (_) {}
   }
 
-  return NextResponse.json(
-    { settings: loadLocalSettings(), source: "local" },
-    { headers: CORS_HEADERS }
-  );
+  // Auto-bootstrap recurring annual festivals once per upcoming year (never re-adds manually deleted dates)
+  const existingBoot = Array.isArray(settings.annualFestivalsBootstrappedYears)
+    ? settings.annualFestivalsBootstrappedYears
+    : [];
+  const missingYears = targetYears.filter((y) => !existingBoot.includes(y));
+  if (missingYears.length > 0 || !settings.holidays || settings.holidays.length === 0) {
+    const mergedHolidays = mergeAnnualFestivals(
+      settings.holidays && settings.holidays.length > 0 ? settings.holidays : DEFAULT_HOLIDAYS,
+      baseYear
+    );
+    settings = {
+      ...settings,
+      id: "default",
+      holidays: mergedHolidays,
+      annualFestivalsBootstrappedYears: Array.from(new Set([...existingBoot, ...targetYears])),
+      updatedAt: new Date().toISOString(),
+    };
+    if (isMongoConfigured()) {
+      await saveStudioSettingsToMongo(settings).catch(() => false);
+    }
+    saveLocalSettings(settings);
+  }
+
+  return NextResponse.json({ settings, source }, { headers: cors });
 }
 
 export async function POST(req: NextRequest) {
-  if (!isAuthorizedStudioRequest(req)) return unauthorizedStudioResponse(CORS_HEADERS);
+  const cors = getStudioCorsHeaders(req, "GET, POST, OPTIONS");
+  const auth = await requireStudioPermission(req, "canManageSettings", cors);
+  if (!auth.ok) return auth.response;
+
   try {
     const incoming = await req.json();
     const existing =
       (isMongoConfigured() ? await fetchStudioSettingsFromMongo() : null) ||
       loadLocalSettings();
+
+    const baseYear = getIstCurrentYear();
+    const nextHolidays =
+      incoming.holidays !== undefined
+        ? incoming.holidays
+        : existing.holidays || mergeAnnualFestivals(DEFAULT_HOLIDAYS, baseYear);
 
     const merged: PersistedStudioSettings = {
       id: "default",
@@ -79,7 +114,11 @@ export async function POST(req: NextRequest) {
         incoming.servicesCatalog !== undefined
           ? incoming.servicesCatalog
           : existing.servicesCatalog,
-      holidays: incoming.holidays !== undefined ? incoming.holidays : existing.holidays,
+      holidays: nextHolidays,
+      annualFestivalsBootstrappedYears:
+        incoming.annualFestivalsBootstrappedYears !== undefined
+          ? incoming.annualFestivalsBootstrappedYears
+          : existing.annualFestivalsBootstrappedYears || [baseYear, baseYear + 1, Math.max(baseYear + 2, 2027)],
       lastMorningDigestDate:
         incoming.lastMorningDigestDate !== undefined
           ? incoming.lastMorningDigestDate
@@ -99,12 +138,12 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json(
       { success: true, settings: merged, savedToMongo },
-      { status: 200, headers: CORS_HEADERS }
+      { status: 200, headers: cors }
     );
   } catch (err: any) {
     return NextResponse.json(
       { error: err?.message || "Failed to save studio settings" },
-      { status: 500, headers: CORS_HEADERS }
+      { status: 500, headers: cors }
     );
   }
 }

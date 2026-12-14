@@ -2,9 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { MongoClient } from "mongodb";
 import fs from "fs";
 import path from "path";
-import { isMongoConfigured, getMongoDb, syncLocalBookingsToMongo } from "@/lib/mongodb";
-import { isAuthorizedStudioRequest, unauthorizedStudioResponse } from "@/lib/studioAuth";
-import { SEED_BOOKINGS } from "@/data/seed";
+import { isMongoConfigured, getMongoDb, resetMongoClient } from "@/lib/mongodb";
+import { requireStudioPermission } from "@/lib/studioServerAuth";
 import { Booking } from "@/types";
 
 const ENV_PATH = path.join(process.cwd(), ".env.local");
@@ -18,19 +17,21 @@ function getLocalBookings(): Booking[] {
       if (Array.isArray(parsed) && parsed.length > 0) return parsed;
     }
   } catch (_) {}
-  return [...SEED_BOOKINGS];
+  return [];
 }
 
-// GET /api/database-config -> Check live DB status
+// GET /api/database-config -> Check live DB status (Settings permission only)
 export async function GET(req: NextRequest) {
-  if (!isAuthorizedStudioRequest(req)) return unauthorizedStudioResponse();
+  const auth = await requireStudioPermission(req, "canManageSettings");
+  if (!auth.ok) return auth.response;
+
   const isConfigured = isMongoConfigured();
   if (!isConfigured) {
     return NextResponse.json({
       configured: false,
       connected: false,
       type: "local_file_sync",
-      message: "હાલમાં લોકલ ફાઈલ & 2-Way સર્વર બ્રિજ સક્રિય છે (MongoDB કનેક્ટ કરી શકાય છે)",
+      message: "હાલમાં લોકલ ફાઈલ & સર્વર સિંક સક્રિય છે (MongoDB કનેક્ટ કરી શકાય છે)",
     });
   }
 
@@ -56,22 +57,30 @@ export async function GET(req: NextRequest) {
   }
 }
 
-// POST /api/database-config -> Connect new MongoDB URI
+// POST /api/database-config -> Connect new MongoDB URI (Super Admin / canManageSettings only)
 export async function POST(req: NextRequest) {
-  if (!isAuthorizedStudioRequest(req)) return unauthorizedStudioResponse();
+  const auth = await requireStudioPermission(req, "canManageSettings");
+  if (!auth.ok) return auth.response;
+
   try {
     const body = await req.json();
-    const { uri } = body;
+    const rawUri = typeof body?.uri === "string" ? body.uri.trim() : "";
 
-    if (!uri || typeof uri !== "string" || !uri.startsWith("mongodb")) {
+    if (
+      !rawUri ||
+      (!rawUri.startsWith("mongodb://") && !rawUri.startsWith("mongodb+srv://")) ||
+      /[\r\n]/.test(rawUri)
+    ) {
       return NextResponse.json(
-        { success: false, error: "અમાન્ય MongoDB URI. તે 'mongodb://' અથવા 'mongodb+srv://' થી શરૂ થવું જોઈએ." },
+        {
+          success: false,
+          error: "અમાન્ય MongoDB URI. તે 'mongodb://' અથવા 'mongodb+srv://' થી શરૂ થવું જોઈએ (newline વગર).",
+        },
         { status: 400 }
       );
     }
 
-    // 1. Test connection with 5-second timeout
-    const testClient = new MongoClient(uri, {
+    const testClient = new MongoClient(rawUri, {
       serverSelectionTimeoutMS: 6000,
       connectTimeoutMS: 6000,
     });
@@ -79,36 +88,38 @@ export async function POST(req: NextRequest) {
     const testDb = testClient.db("rse_studio");
     await testDb.command({ ping: 1 });
 
-    // 2. Migrate existing local bookings to MongoDB
-    const localList = getLocalBookings();
-    const collection = testDb.collection("bookings");
     let migratedCount = 0;
-    for (const b of localList) {
-      if (b.id) {
-        await collection.updateOne({ id: b.id }, { $set: b }, { upsert: true });
-        migratedCount++;
+    if (body?.migrateLocal === true) {
+      const localList = getLocalBookings();
+      const collection = testDb.collection("bookings");
+      for (const b of localList) {
+        if (b.id) {
+          await collection.updateOne({ id: b.id }, { $set: b }, { upsert: true });
+          migratedCount++;
+        }
       }
     }
 
     await testClient.close();
 
-    // 3. Update .env.local permanently
-    process.env.MONGODB_URI = uri;
-    let envContent = "";
-    if (fs.existsSync(ENV_PATH)) {
-      envContent = fs.readFileSync(ENV_PATH, "utf-8");
-    }
+    process.env.MONGODB_URI = rawUri;
+    resetMongoClient();
 
-    if (envContent.includes("MONGODB_URI=")) {
-      envContent = envContent.replace(/MONGODB_URI=.*/g, `MONGODB_URI=${uri}`);
-    } else {
-      envContent = `${envContent.trim()}\nMONGODB_URI=${uri}\n`;
+    if (process.env.VERCEL !== "1") {
+      try {
+        let envContent = fs.existsSync(ENV_PATH) ? fs.readFileSync(ENV_PATH, "utf-8") : "";
+        if (envContent.includes("MONGODB_URI=")) {
+          envContent = envContent.replace(/MONGODB_URI=.*/g, `MONGODB_URI=${rawUri}`);
+        } else {
+          envContent = `${envContent.trim()}\nMONGODB_URI=${rawUri}\n`;
+        }
+        fs.writeFileSync(ENV_PATH, envContent, "utf-8");
+      } catch {}
     }
-    fs.writeFileSync(ENV_PATH, envContent, "utf-8");
 
     return NextResponse.json({
       success: true,
-      message: `🎉 MongoDB Atlas સફળતાપૂર્વક જોડાયું! ${migratedCount} સ્લોટ્સ ક્લાઉડમાં સિન્ક થયા.`,
+      message: `🎉 MongoDB Atlas સફળતાપૂર્વક જોડાયું!${migratedCount > 0 ? ` (${migratedCount} સ્લોટ્સ સિંક થયા)` : ""}`,
       migratedCount,
     });
   } catch (err: any) {

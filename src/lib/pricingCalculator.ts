@@ -315,7 +315,7 @@ export function calculateLabhPanchamPrice(
   durationInput: string = "",
   customBasePrice?: number
 ): LabhPanchamPriceResult {
-  const std = calculateRsePrice(serviceId, durationInput, customBasePrice);
+  const std = calculateRsePrice(serviceId, durationInput, 1, customBasePrice);
   const originalPrice = std.totalAmount;
   const discountPercent = 15;
   const discountAmount = Math.round(originalPrice * 0.15);

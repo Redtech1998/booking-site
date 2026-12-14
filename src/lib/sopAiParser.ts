@@ -111,11 +111,12 @@ export function findBestMatchingBooking(
 function detectActionFromClause(clause: string): SopStepStatus {
   const c = normalizeText(clause);
   if (
-    /અટક|અટવા|રાહ|નથી મળ|ખૂટે|પ્રોબ્લેમ|stuck|wait|block|issue|problem|hold|pending|બાકી છે/.test(
-      c
-    )
+    /અટક|અટવા|રાહ|નથી મળ|ખૂટે|પ્રોબ્લેમ|stuck|wait|block|issue|problem|hold/.test(c)
   ) {
     return "stuck";
+  }
+  if (/બાકી છે|બાકી રાખ|pending/.test(c)) {
+    return "pending";
   }
   if (
     /ચાલુ|શરૂ|કરું છું|કરી રહ્યો|working|start|in progress|editing|બનાવું છું/.test(c)
@@ -150,7 +151,7 @@ function matchStepIdsInClause(clause: string, steps: SopStep[]): string[] {
     if (hasStep("prep_songs")) matchedIds.add("prep_songs");
     if (hasStep("sde_select")) matchedIds.add("sde_select");
   }
-  if (/(પ્રોજેક્ટ|project|ઇમ્પોર્ટ|import|સેટઅપ|setup|timeline)/.test(c) && !/પૂરો/.test(c.replace(/પ્રોજેક્ટ/, ""))) {
+  if (/(પ્રોજેક્ટ\s*(બનાવ|સેટ|setup|create)|ઇમ્પોર્ટ|import|timeline\s*setup)/.test(c)) {
     if (hasStep("prep_project")) matchedIds.add("prep_project");
   }
   if (/(કટિંગ|કટીંગ|સિલેક્શન|સ્પીચ|છૂટું|ઇવેન્ટ|culling|speech|sorting|cutting)/.test(c)) {
@@ -241,9 +242,9 @@ export function parseEditorWorkMessageDeterministic(
   }
 
   const currentSteps = getBookingSopSteps(matchedByText);
-  // Split multi-clause sentences (e.g. "પાર્ટ 1 પૂરો, હવે પાર્ટ 2 શરૂ") so each clause can have its own status
+  // Split multi-clause sentences (e.g. "પાર્ટ 1 પૂરો, હવે પાર્ટ 2 શરૂ" or "પ્રિવ્યૂ મોકલી દીધો ફાઇનલ બાકી")
   const clauses = message
-    .split(/[,;\n]| અને | અને હવે | હવે | but | and /i)
+    .split(/[,;\n]| અને હવે | અને | હવે | પણ | but | and /i)
     .map((s) => s.trim())
     .filter(Boolean);
 

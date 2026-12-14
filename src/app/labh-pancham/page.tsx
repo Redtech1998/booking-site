@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import Link from "next/link";
+import QRCode from "qrcode";
 import { useApp } from "@/context/AppContext";
 import {
   calculateLabhPanchamPrice,
@@ -52,7 +53,7 @@ const ELIGIBLE_SERVICES = [
     unitNote: "મૂળ ભાવ: ₹16,500 ફિક્સ → 15% મુહૂર્ત ઑફર: ₹14,025 (₹2,475 બચત)",
   },
   {
-    id: "in_traditional_single",
+    id: "in_trad_single_cam",
     name: "Traditional Wedding Film (Single-Cam)",
     desc: "સિંગલ કેમેરા ફૂલ ઇવેન્ટ એડિટિંગ (મિનિમમ 1 કલાકનો ફ્લોર રેટ)",
     defaultDuration: "01:00",
@@ -60,7 +61,7 @@ const ELIGIBLE_SERVICES = [
     unitNote: "મૂળ ભાવ: ₹1,550/કલાક → 15% મુહૂર્ત ઑફર: ₹1,317/કલાક",
   },
   {
-    id: "in_traditional_multi",
+    id: "in_trad_multi_cam",
     name: "Traditional Wedding Film (Multi-Cam)",
     desc: "મલ્ટી-કેમેરા સિંક, લાઇવ સ્વિચિંગ, ઓડિયો સિંક અને રિચ્યુઅલ્સ",
     defaultDuration: "01:00",
@@ -89,39 +90,60 @@ const SEASON_MONTH_SHORTCUTS = [
   { label: "ડિસેમ્બર '૨૭", date: "2027-12-15" },
 ];
 
+function QrPreviewBox({
+  url,
+  qrDataUrl,
+  setQrDataUrl,
+}: {
+  url: string;
+  qrDataUrl: string;
+  setQrDataUrl: (val: string) => void;
+}) {
+  useEffect(() => {
+    QRCode.toDataURL(url, { width: 200, margin: 1 })
+      .then((res) => setQrDataUrl(res))
+      .catch(() => {});
+  }, [url, setQrDataUrl]);
+  return qrDataUrl ? (
+    <img src={qrDataUrl} alt="Scan UPI QR Code to pay ₹1000" className="w-full h-full object-contain" />
+  ) : (
+    <span className="text-2xs text-[#525252]">QR લોડ થાય છે…</span>
+  );
+}
+
+function OfferCountdownText() {
+  const [timeLeft, setTimeLeft] = useState({ days: 0, hours: 0, minutes: 0, seconds: 0 });
+  useEffect(() => {
+    const tick = () => {
+      const diff = new Date(LABH_PANCHAM_OFFER_DEADLINE).getTime() - Date.now();
+      if (diff <= 0) return;
+      setTimeLeft({
+        days: Math.floor(diff / (1000 * 60 * 60 * 24)),
+        hours: Math.floor((diff / (1000 * 60 * 60)) % 24),
+        minutes: Math.floor((diff / 1000 / 60) % 60),
+        seconds: Math.floor((diff / 1000) % 60),
+      });
+    };
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, []);
+  return (
+    <span className="text-white">
+      {timeLeft.days}દિ {timeLeft.hours}ક {timeLeft.minutes}મિ {timeLeft.seconds}સે
+    </span>
+  );
+}
+
 export default function LabhPanchamOfferPage() {
   const { addBooking, calculateDeliveryDate } = useApp();
 
   // ─── 1. Offer Expiry Guard (Auto-expires after 14-11-2026 23:59:59) ───
   const [offerActive, setOfferActive] = useState<boolean>(true);
-  const [timeLeft, setTimeLeft] = useState<{
-    days: number;
-    hours: number;
-    minutes: number;
-    seconds: number;
-  }>({ days: 0, hours: 0, minutes: 0, seconds: 0 });
+  const [qrDataUrl, setQrDataUrl] = useState<string>("");
 
   useEffect(() => {
-    const updateCountdown = () => {
-      const deadline = new Date(LABH_PANCHAM_OFFER_DEADLINE).getTime();
-      const now = new Date().getTime();
-      const diff = deadline - now;
-
-      if (diff <= 0) {
-        setOfferActive(false);
-      } else {
-        setOfferActive(true);
-        const days = Math.floor(diff / (1000 * 60 * 60 * 24));
-        const hours = Math.floor((diff / (1000 * 60 * 60)) % 24);
-        const minutes = Math.floor((diff / 1000 / 60) % 60);
-        const seconds = Math.floor((diff / 1000) % 60);
-        setTimeLeft({ days, hours, minutes, seconds });
-      }
-    };
-
-    updateCountdown();
-    const interval = setInterval(updateCountdown, 1000);
-    return () => clearInterval(interval);
+    setOfferActive(new Date() <= new Date(LABH_PANCHAM_OFFER_DEADLINE));
   }, []);
 
   // ─── Wizard State ───
@@ -403,10 +425,8 @@ export default function LabhPanchamOfferPage() {
             </span>
           </div>
           <div className="flex items-center space-x-2 text-2xs font-mono font-bold bg-black/30 px-2.5 py-1 rounded-full border border-amber-300/40 text-amber-200">
-            <span>ઓફર સમાપ્ત થવાને આડે:</span>
-            <span className="text-white">
-              {timeLeft.days}દિ {timeLeft.hours}ક {timeLeft.minutes}મિ {timeLeft.seconds}સે
-            </span>
+            <span>ઑફર સમાપ્ત થવાને આડે:</span>
+            <OfferCountdownText />
           </div>
         </div>
       </div>
@@ -439,7 +459,7 @@ export default function LabhPanchamOfferPage() {
             </h1>
 
             <p className="text-xs sm:text-sm text-amber-100/90 max-w-2xl mx-auto leading-relaxed">
-              આખા વર્ષ (૨૦૨૬-૨૦૨૭) ના તમારા વેડિંગ પ્રોજેક્ટ્સ માટે સ્લોટ કરો લોક. તમામ વેડિંગ પ્રોજેક્ટ્સ પર{" "}
+              આખા વર્ષ (૨૦૨૬-૨૦૨૭) ના તમારા વેડિંગ પ્રોજેક્ટ્સ માટે સ્લોટ લોક કરો. તમામ વેડિંગ પ્રોજેક્ટ્સ પર{" "}
               <strong className="text-amber-300 font-bold underline decoration-amber-400 underline-offset-4">
                 ફ્લેટ ૧૫% ડિસ્કાઉન્ટ
               </strong>{" "}
@@ -946,15 +966,9 @@ export default function LabhPanchamOfferPage() {
                   </p>
                 </div>
 
-                {/* Real Scannable UPI QR SVG */}
+                {/* Real Scannable UPI QR SVG (Locally generated) */}
                 <div className="mx-auto w-48 h-48 sm:w-52 sm:h-52 p-2 bg-white rounded-2xl border-2 border-[#6B2E4C] shadow-inner flex items-center justify-center">
-                  <img
-                    src={`https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(
-                      mobileUpiUrl
-                    )}`}
-                    alt="Scan UPI QR Code to pay ₹1000"
-                    className="w-full h-full object-contain"
-                  />
+                  <QrPreviewBox url={mobileUpiUrl} qrDataUrl={qrDataUrl} setQrDataUrl={setQrDataUrl} />
                 </div>
 
                 <div className="space-y-0.5">

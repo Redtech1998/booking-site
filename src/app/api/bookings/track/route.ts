@@ -3,6 +3,8 @@ import fs from "fs";
 import path from "path";
 import { Booking } from "@/types";
 import { fetchBookingsFromMongo, isMongoConfigured } from "@/lib/mongodb";
+import { sanitizeHttpUrl } from "@/lib/studioAuth";
+import { checkRateLimit, getClientIp } from "@/lib/studioServerAuth";
 
 const DATA_FILE = path.join(process.cwd(), "src/data/bookings-live.json");
 const TMP_FILE = "/tmp/rse_bookings_live.json";
@@ -21,11 +23,20 @@ function loadLocalBookings(): Booking[] {
 
 /**
  * POST /api/bookings/track
- * Server-side project lookup by exact Booking Code OR registered phone (>= 6 digits).
- * Never exposes full client list or internal notes/raw links.
+ * Rate-limited lookup by exact Booking Code OR 10-digit WhatsApp number.
+ * Links (WhatsApp Group / Frame.io) are sanitized and only revealed when phone-verified or code-matched.
  */
 export async function POST(req: NextRequest) {
   try {
+    const ip = getClientIp(req);
+    const rate = checkRateLimit("track", ip, 20, 5 * 60 * 1000);
+    if (!rate.allowed) {
+      return NextResponse.json(
+        { success: false, error: `Too many requests. Try again in ${rate.retryAfterSec}s.` },
+        { status: 429, headers: { "Retry-After": String(rate.retryAfterSec) } }
+      );
+    }
+
     const body = await req.json();
     const rawQuery = String(body?.query || "").trim();
 
@@ -47,6 +58,7 @@ export async function POST(req: NextRequest) {
     const cleanLower = rawQuery.toLowerCase();
     const cleanDigits = rawQuery.replace(/\D/g, "");
 
+    let matchedByPhone = false;
     const matched = bookings.find((b) => {
       const codeMatch = (b.code || "").toLowerCase() === cleanLower;
       if (codeMatch) return true;
@@ -54,6 +66,7 @@ export async function POST(req: NextRequest) {
       if (cleanDigits.length >= 10) {
         const bDigits = (b.phone || "").replace(/\D/g, "");
         if (bDigits && bDigits.slice(-10) === cleanDigits.slice(-10)) {
+          matchedByPhone = true;
           return true;
         }
       }
@@ -74,8 +87,8 @@ export async function POST(req: NextRequest) {
         slotDate: matched.slotDate,
         deliveryDate: matched.deliveryDate,
         packageType: matched.packageType,
-        whatsappGroupUrl: matched.whatsappGroupUrl,
-        frameIoLink: matched.frameIoLink,
+        whatsappGroupUrl: matchedByPhone ? sanitizeHttpUrl(matched.whatsappGroupUrl) : undefined,
+        frameIoLink: sanitizeHttpUrl(matched.frameIoLink),
       },
     });
   } catch (err: any) {

@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { BookOpen, Phone, Printer, Plus, CheckCircle2, X } from "lucide-react";
 import { Booking, Client } from "@/types";
+import { buildSafeWhatsAppUrl } from "@/lib/clientMessages";
 
 interface ClientLedgerModalProps {
   client: Client;
@@ -51,15 +52,26 @@ export default function ClientLedgerModal({
   let totalPaid = 0;
   const rows = clientBookings.map((b) => {
     const total = Number(b.pricing?.totalAmount || 0);
-    const advPaid = b.pricing?.advancePaid ? Number(b.pricing?.advanceAmount || 0) : 0;
-    const finPaid = b.pricing?.finalPaid ? Number(b.pricing?.finalAmount || 0) : 0;
-    const paid = Math.min(total, advPaid + finPaid);
+    const paymentsSum =
+      Array.isArray(b.pricing?.payments) && b.pricing.payments.length > 0
+        ? b.pricing.payments.reduce((s, p) => s + (Number(p?.amount) || 0), 0)
+        : (b.pricing?.advancePaid ? Number(b.pricing?.advanceAmount || 0) : 0) +
+          (b.pricing?.finalPaid ? Number(b.pricing?.finalAmount || 0) : 0);
+    const paid = Math.min(total || paymentsSum, paymentsSum);
     const pending = Math.max(0, total - paid);
     totalBilled += total;
     totalPaid += paid;
     return { booking: b, total, paid, pending };
   });
   const totalPending = Math.max(0, totalBilled - totalPaid);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
 
   const waStatementLines = rows
     .map(
@@ -70,14 +82,39 @@ export default function ClientLedgerModal({
 
   const waMessage = `નમસ્તે ${client.studioName},\nRSE Post Production House તરફથી આપની ખાતાવહી (Account Ledger):\n\n${waStatementLines}\n\nકુલ બિલ: ${sym}${totalBilled.toLocaleString("en-IN")}\nકુલ જમા: ${sym}${totalPaid.toLocaleString("en-IN")}\nકુલ બાકી રકમ: ${sym}${totalPending.toLocaleString("en-IN")}\n\nઆભાર 🙏`;
 
-  const waPhoneDigits = (client.phone || "").replace(/\D/g, "");
-  const waUrl = `https://wa.me/${waPhoneDigits.length === 10 ? `91${waPhoneDigits}` : waPhoneDigits}?text=${encodeURIComponent(
-    waMessage
-  )}`;
+  const waUrl = buildSafeWhatsAppUrl(client.phone, waMessage, client.region);
 
   return (
-    <div className="fixed inset-0 z-[65] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
-      <div className="w-full max-w-4xl bg-white rounded-3xl shadow-2xl border border-[#E4E1DA] max-h-[90vh] flex flex-col overflow-hidden">
+    <div
+      className="fixed inset-0 z-[65] flex items-start sm:items-center justify-center bg-black/50 backdrop-blur-sm p-4 overflow-y-auto print:static print:bg-white print:p-0"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`ક્લાયન્ટ ખાતાવહી — ${client.studioName}`}
+      onClick={onClose}
+    >
+      <style
+        dangerouslySetInnerHTML={{
+          __html: `
+            @media print {
+              body * { visibility: hidden !important; }
+              #printableClientLedgerArea, #printableClientLedgerArea * { visibility: visible !important; }
+              #printableClientLedgerArea {
+                position: static !important;
+                width: 100% !important;
+                max-height: none !important;
+                overflow: visible !important;
+                border: none !important;
+                box-shadow: none !important;
+              }
+            }
+          `,
+        }}
+      />
+      <div
+        id="printableClientLedgerArea"
+        className="w-full max-w-4xl bg-white rounded-3xl shadow-2xl border border-[#E4E1DA] max-h-[90vh] flex flex-col overflow-hidden my-auto"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Header */}
         <div className="px-6 py-4 bg-[#FAF9F6] border-b border-[#E4E1DA] flex items-center justify-between gap-3">
           <div className="flex items-center space-x-3">
@@ -94,7 +131,7 @@ export default function ClientLedgerModal({
             </div>
           </div>
 
-          <div className="flex items-center space-x-2">
+          <div className="flex items-center space-x-2 print:hidden">
             <button
               type="button"
               onClick={() => window.print()}
@@ -115,7 +152,7 @@ export default function ClientLedgerModal({
         </div>
 
         {/* Summary Strip */}
-        <div className="grid grid-cols-3 gap-3 px-6 py-4 bg-white border-b border-[#E4E1DA]">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 px-6 py-4 bg-white border-b border-[#E4E1DA]">
           <div className="p-3 rounded-2xl bg-[#FAF9F6] border border-[#E4E1DA]">
             <span className="text-[11px] font-semibold text-[#6E6E73] block">કુલ બિલિંગ ({rows.length} સ્લોટ્સ)</span>
             <span className="text-lg font-extrabold text-[#1C1C1E] tabular-nums">
@@ -137,8 +174,13 @@ export default function ClientLedgerModal({
         </div>
 
         {/* Statement Table */}
-        <div className="flex-1 overflow-y-auto px-6 py-4 space-y-3">
-          <table className="w-full text-left text-xs border-collapse">
+        <div className="flex-1 overflow-auto px-6 py-4 space-y-3">
+          {rows.length === 0 ? (
+            <div className="py-10 text-center text-xs text-[#525252] border border-dashed border-[#E4E1DA] rounded-2xl">
+              આ ક્લાયન્ટ માટે હજી સુધી કોઈ બુકિંગ કે બિલિંગ એન્ટ્રી નથી.
+            </div>
+          ) : (
+          <table className="w-full min-w-[540px] text-left text-xs border-collapse">
             <thead>
               <tr className="border-b border-[#E4E1DA] text-[11px] uppercase text-[#6E6E73] font-bold">
                 <th className="py-2 pr-2">કોડ / તારીખ</th>
@@ -247,7 +289,7 @@ export default function ClientLedgerModal({
                             onClick={() => setPayingBookingId(null)}
                             className="px-2.5 py-1.5 rounded-lg border border-[#D1D1D6] bg-white cursor-pointer"
                           >
-                            રદ્દ
+                            રદ
                           </button>
                         </div>
                       </td>
@@ -257,10 +299,11 @@ export default function ClientLedgerModal({
               ))}
             </tbody>
           </table>
+          )}
         </div>
 
         {/* Footer Actions */}
-        <div className="px-6 py-3.5 bg-[#FAF9F6] border-t border-[#E4E1DA] flex flex-wrap items-center justify-between gap-2">
+        <div className="px-6 py-3.5 bg-[#FAF9F6] border-t border-[#E4E1DA] flex flex-wrap items-center justify-between gap-2 print:hidden">
           <button
             type="button"
             onClick={() => {

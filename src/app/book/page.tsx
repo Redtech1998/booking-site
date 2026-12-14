@@ -82,15 +82,23 @@ export default function BookingPortalPage() {
     setMounted(true);
   }, []);
 
+  const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const LONG_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  const WEEKDAYS_LONG = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
   const formatDisplayDate = (ymd: string): string => {
     if (!ymd || ymd === "-") return "-";
+    const parts = ymd.split("-");
+    if (parts.length !== 3) return ymd;
     const d = new Date(`${ymd}T00:00:00`);
     if (isNaN(d.getTime())) return ymd;
-    return d.toLocaleDateString("en-IN", {
-      day: "numeric",
-      month: "short",
-      year: "numeric",
-    });
+    return `${d.getDate()} ${SHORT_MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+  };
+
+  const formatLongDateDeterministic = (ymd: string): string => {
+    const d = new Date(`${ymd}T00:00:00`);
+    if (isNaN(d.getTime())) return ymd;
+    return `${WEEKDAYS_LONG[d.getDay()]}, ${d.getDate()} ${LONG_MONTHS[d.getMonth()]} ${d.getFullYear()}`;
   };
 
   // Wizard Steps:
@@ -1164,9 +1172,11 @@ export default function BookingPortalPage() {
                       const isSelected = selectedDate === dateStr;
 
                       const now = new Date();
-                      const todayYmd = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-                      const isToday = dateStr === todayYmd;
-                      const isPast = dateStr < todayYmd;
+                      const todayYmd = mounted
+                        ? `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`
+                        : "";
+                      const isToday = mounted && dateStr === todayYmd;
+                      const isPast = mounted && dateStr < todayYmd;
 
                       const avail = getSlotAvailability(dateStr);
                       const isSunday = dayOfWeek === 0;
@@ -1219,7 +1229,7 @@ export default function BookingPortalPage() {
                             <span className="text-xs sm:text-sm font-bold">{dayNumber}</span>
                             {isToday && (
                               <span
-                                className={`text-[8px] font-extrabold uppercase px-1 py-0.2 rounded ${
+                                className={`text-[8px] font-extrabold uppercase px-1 py-0.5 rounded ${
                                   isSelected ? "bg-white/25 text-white" : "bg-amber-100 text-amber-900 border border-amber-300"
                                 }`}
                               >
@@ -1361,12 +1371,7 @@ export default function BookingPortalPage() {
                         Selected Production Date:
                       </span>
                       <strong className="text-sm font-['Montserrat',sans-serif]">
-                        {new Date(`${selectedDate}T00:00:00`).toLocaleDateString("en-IN", {
-                          weekday: "long",
-                          year: "numeric",
-                          month: "long",
-                          day: "numeric",
-                        })}
+                        {formatLongDateDeterministic(selectedDate)}
                       </strong>
                       {getSlotAvailability(selectedDate).isAvailable ? (
                         <p className="text-[11px] font-semibold text-[#166534] mt-0.5">

@@ -1,64 +1,51 @@
 import { NextRequest, NextResponse } from "next/server";
-import { Invoice } from "@/types";
 import fs from "fs";
 import path from "path";
+import { Invoice } from "@/types";
 import {
   isMongoConfigured,
   fetchInvoicesFromMongo,
   saveInvoiceToMongo,
   deleteInvoiceFromMongo,
 } from "@/lib/mongodb";
-import { isAuthorizedStudioRequest, unauthorizedStudioResponse } from "@/lib/studioAuth";
+import { getStudioCorsHeaders } from "@/lib/studioAuth";
+import { requireStudioPermission } from "@/lib/studioServerAuth";
 
 const DATA_FILE = path.join(process.cwd(), "src/data/invoices-live.json");
 const TMP_FILE = "/tmp/rse_invoices_live.json";
 
 function loadStoredInvoices(): Invoice[] {
-  try {
-    if (fs.existsSync(DATA_FILE)) {
-      const data = fs.readFileSync(DATA_FILE, "utf-8");
-      const parsed = JSON.parse(data);
-      if (Array.isArray(parsed)) return parsed;
-    }
-  } catch (_) {}
-
-  try {
-    if (fs.existsSync(TMP_FILE)) {
-      const data = fs.readFileSync(TMP_FILE, "utf-8");
-      const parsed = JSON.parse(data);
-      if (Array.isArray(parsed)) return parsed;
-    }
-  } catch (_) {}
-
+  for (const file of [DATA_FILE, TMP_FILE]) {
+    try {
+      if (fs.existsSync(file)) {
+        const parsed = JSON.parse(fs.readFileSync(file, "utf-8"));
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch (_) {}
+  }
   return [];
 }
 
 function saveInvoices(invoices: Invoice[]) {
-  try {
-    fs.writeFileSync(DATA_FILE, JSON.stringify(invoices, null, 2), "utf-8");
-  } catch (_) {}
-  try {
-    fs.writeFileSync(TMP_FILE, JSON.stringify(invoices, null, 2), "utf-8");
-  } catch (_) {}
+  for (const file of [DATA_FILE, TMP_FILE]) {
+    try {
+      fs.writeFileSync(file, JSON.stringify(invoices, null, 2), "utf-8");
+    } catch (_) {}
+  }
 }
 
-const CORS_HEADERS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization",
-  "Cache-Control": "no-store, no-cache, must-revalidate",
-};
-
-export async function OPTIONS() {
+export async function OPTIONS(req: NextRequest) {
   return new NextResponse(null, {
     status: 200,
-    headers: CORS_HEADERS,
+    headers: getStudioCorsHeaders(req, "GET, POST, PUT, DELETE, OPTIONS"),
   });
 }
 
-// GET /api/invoices -> returns all synchronized invoices from MongoDB Atlas
 export async function GET(req: NextRequest) {
-  if (!isAuthorizedStudioRequest(req)) return unauthorizedStudioResponse(CORS_HEADERS);
+  const cors = getStudioCorsHeaders(req, "GET, POST, PUT, DELETE, OPTIONS");
+  const auth = await requireStudioPermission(req, "canViewPricingAndInvoices", cors);
+  if (!auth.ok) return auth.response;
+
   if (isMongoConfigured()) {
     try {
       const mongoInvoices = await fetchInvoicesFromMongo();
@@ -66,7 +53,7 @@ export async function GET(req: NextRequest) {
         saveInvoices(mongoInvoices);
         return NextResponse.json(
           { invoices: mongoInvoices, count: mongoInvoices.length, source: "mongodb" },
-          { headers: CORS_HEADERS }
+          { headers: cors }
         );
       }
     } catch (_) {}
@@ -75,84 +62,93 @@ export async function GET(req: NextRequest) {
   const local = loadStoredInvoices();
   return NextResponse.json(
     { invoices: local, count: local.length, source: "local" },
-    { headers: CORS_HEADERS }
+    { headers: cors }
   );
 }
 
-// POST /api/invoices -> create or update an invoice
 export async function POST(req: NextRequest) {
-  if (!isAuthorizedStudioRequest(req)) return unauthorizedStudioResponse(CORS_HEADERS);
+  const cors = getStudioCorsHeaders(req, "GET, POST, PUT, DELETE, OPTIONS");
+  const auth = await requireStudioPermission(req, "canViewPricingAndInvoices", cors);
+  if (!auth.ok) return auth.response;
+
   try {
     const invoice: Invoice = await req.json();
     if (!invoice || !invoice.id || !invoice.invoiceNumber) {
       return NextResponse.json(
         { error: "Invalid invoice data. ID and invoiceNumber required." },
-        { status: 400, headers: CORS_HEADERS }
+        { status: 400, headers: cors }
       );
     }
 
-    if (!invoice.createdAt) {
-      invoice.createdAt = new Date().toISOString();
+    const current =
+      (isMongoConfigured() ? await fetchInvoicesFromMongo().catch(() => null) : null) ||
+      loadStoredInvoices();
+
+    // Prevent duplicate invoiceNumber collision when creating a new invoice across multiple PCs
+    const isNew = !current.some((i) => i.id === invoice.id);
+    if (isNew && current.some((i) => i.invoiceNumber === invoice.invoiceNumber)) {
+      const prefix = invoice.invoiceNumber.replace(/\/\d+$/, "");
+      const maxSeq = current.reduce((mx, i) => {
+        if (!i.invoiceNumber?.startsWith(prefix)) return mx;
+        const m = i.invoiceNumber.match(/(\d+)$/);
+        return m ? Math.max(mx, Number(m[1])) : mx;
+      }, 0);
+      invoice.invoiceNumber = `${prefix}/${String(maxSeq + 1).padStart(3, "0")}`;
     }
+
+    if (!invoice.createdAt) invoice.createdAt = new Date().toISOString();
     invoice.updatedAt = new Date().toISOString();
 
     let savedToMongo = false;
     if (isMongoConfigured()) {
-      try {
-        savedToMongo = await saveInvoiceToMongo(invoice);
-      } catch (_) {}
+      savedToMongo = await saveInvoiceToMongo(invoice).catch(() => false);
     }
 
-    const current = loadStoredInvoices();
     const idx = current.findIndex((i) => i.id === invoice.id);
-    if (idx >= 0) {
-      current[idx] = invoice;
-    } else {
-      current.unshift(invoice);
-    }
+    if (idx >= 0) current[idx] = invoice;
+    else current.unshift(invoice);
     saveInvoices(current);
 
     return NextResponse.json(
       { success: true, invoice, savedToMongo },
-      { status: 200, headers: CORS_HEADERS }
+      { status: 200, headers: cors }
     );
   } catch (err: any) {
     return NextResponse.json(
       { error: err?.message || "Failed to save invoice" },
-      { status: 500, headers: CORS_HEADERS }
+      { status: 500, headers: cors }
     );
   }
 }
 
-// DELETE /api/invoices?id=xxx
 export async function DELETE(req: NextRequest) {
-  if (!isAuthorizedStudioRequest(req)) return unauthorizedStudioResponse(CORS_HEADERS);
+  const cors = getStudioCorsHeaders(req, "GET, POST, PUT, DELETE, OPTIONS");
+  const auth = await requireStudioPermission(req, "canViewPricingAndInvoices", cors);
+  if (!auth.ok) return auth.response;
+
   try {
     const { searchParams } = new URL(req.url);
     const id = searchParams.get("id");
     if (!id) {
-      return NextResponse.json({ error: "Missing id parameter" }, { status: 400, headers: CORS_HEADERS });
+      return NextResponse.json({ error: "Missing id parameter" }, { status: 400, headers: cors });
     }
 
     let deletedFromMongo = false;
     if (isMongoConfigured()) {
-      try {
-        deletedFromMongo = await deleteInvoiceFromMongo(id);
-      } catch (_) {}
+      deletedFromMongo = await deleteInvoiceFromMongo(id).catch(() => false);
     }
 
-    const current = loadStoredInvoices();
-    const updated = current.filter((i) => i.id !== id);
+    const updated = loadStoredInvoices().filter((i) => i.id !== id);
     saveInvoices(updated);
 
     return NextResponse.json(
       { success: true, id, deletedFromMongo },
-      { status: 200, headers: CORS_HEADERS }
+      { status: 200, headers: cors }
     );
   } catch (err: any) {
     return NextResponse.json(
       { error: err?.message || "Failed to delete invoice" },
-      { status: 500, headers: CORS_HEADERS }
+      { status: 500, headers: cors }
     );
   }
 }

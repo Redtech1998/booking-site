@@ -1,6 +1,7 @@
-import { Booking, Client, StaffMember } from "@/types";
-import { STUDIO_CONFIG, StudioHoliday } from "@/data/servicesData";
+import { Booking, Client, LeaveRequest, StaffMember } from "@/types";
+import { STUDIO_CONFIG, StudioHoliday, isSameDayEditBooking } from "@/data/servicesData";
 import { summarizeSopProgress } from "@/lib/sopWorkflow";
+import { addDaysYmd, getIstTodayString, isBookingOccupyingCapacity } from "@/lib/slotCapacity";
 
 export interface EditorWorkloadReport {
   staffId: string;
@@ -132,13 +133,12 @@ export function generateStudioAdvisorReport(
   bookings: Booking[],
   staff: StaffMember[],
   clients: Client[],
-  holidays: StudioHoliday[]
+  holidays: StudioHoliday[],
+  leaves: LeaveRequest[] = []
 ): StudioAdvisorReport {
-  const now = new Date();
-  const todayYmd = toYmd(now);
-  const twoDaysLater = new Date(now);
-  twoDaysLater.setDate(now.getDate() + 2);
-  const twoDaysYmd = toYmd(twoDaysLater);
+  const todayYmd = getIstTodayString();
+  const twoDaysYmd = addDaysYmd(todayYmd, 2);
+  const now = new Date(`${todayYmd}T12:00:00`);
 
   const activeBookings = bookings.filter((b) => b.status !== "delivered_done");
   const editors = staff.filter(
@@ -183,12 +183,20 @@ export function generateStudioAdvisorReport(
         : "light";
 
     const firstName = ed.name.split(" ")[0];
-    const recommendation =
-      mine.length === 0
-        ? `${firstName} હાલ સંપૂર્ણ ફ્રી છે — આજે (${todayYmd}) જ નવું પ્રોજેક્ટ સોંપી શકાય.`
-        : loadLevel === "heavy"
-        ? `${firstName} પર ${mine.length} કામ (${totalEditorDaysQueued} દિવસનો લોડ) છે. નવું કામ ${nextFreeDate} પછી જ આપવું.`
-        : `${firstName} પર ${mine.length} સક્રિય પ્રોજેક્ટ્સ છે; ${nextFreeDate} આસપાસ આગલો સ્લોટ ખાલી થશે.`;
+    const activeLeave = leaves.find(
+      (l) =>
+        l.staffId === ed.id &&
+        l.status === "approved" &&
+        l.startDate <= todayYmd &&
+        l.endDate >= todayYmd
+    );
+    const recommendation = activeLeave
+      ? `${firstName} હાલ મંજૂર રજા પર છે (${activeLeave.startDate} → ${activeLeave.endDate}). રજા પછી જ નવું કામ સોંપવું.`
+      : mine.length === 0
+      ? `${firstName} હાલ સંપૂર્ણ ફ્રી છે — આજે (${todayYmd}) જ નવું પ્રોજેક્ટ સોંપી શકાય.`
+      : loadLevel === "heavy"
+      ? `${firstName} પર ${mine.length} કામ (${totalEditorDaysQueued} દિવસનો લોડ) છે. નવું કામ ${nextFreeDate} પછી જ આપવું.`
+      : `${firstName} પર ${mine.length} સક્રિય પ્રોજેક્ટ્સ છે; ${nextFreeDate} આસપાસ આગલો સ્લોટ ખાલી થશે.`;
 
     return {
       staffId: ed.id,
@@ -214,8 +222,18 @@ export function generateStudioAdvisorReport(
     };
   });
 
-  // Sort editors from lightest to heaviest load
-  const sortedByAvailability = [...editorWorkloads].sort(
+  // Sort active, non-on-leave editors from lightest to heaviest load
+  const isOnLeaveToday = (staffId: string) =>
+    leaves.some(
+      (l) =>
+        l.staffId === staffId &&
+        l.status === "approved" &&
+        l.startDate <= todayYmd &&
+        l.endDate >= todayYmd
+    );
+  const availableWorkloads = editorWorkloads.filter((e) => !isOnLeaveToday(e.staffId));
+  const poolForAssign = availableWorkloads.length > 0 ? availableWorkloads : editorWorkloads;
+  const sortedByAvailability = [...poolForAssign].sort(
     (a, b) => a.totalEditorDaysQueued - b.totalEditorDaysQueued || a.activeCount - b.activeCount
   );
 
@@ -258,8 +276,14 @@ export function generateStudioAdvisorReport(
 
     let occupied = 0;
     if (!holidayOrSun) {
+      let hasSdeOnDay = false;
       for (const b of activeBookings) {
-        if (b.status === "preview_sent" || b.status === "in_client_review") continue;
+        if (!isBookingOccupyingCapacity(b, ymd)) continue;
+        if (isSameDayEditBooking(b) && b.slotDate === ymd) {
+          hasSdeOnDay = true;
+          occupied = STUDIO_CONFIG.DAILY_MAX_SLOTS;
+          break;
+        }
         const bStart = new Date(`${b.slotDate}T00:00:00`);
         const dur = Math.max(1, Math.ceil((b.editorDays || 1) + (b.delayDays || 0)));
         const bEnd = new Date(bStart);
@@ -267,6 +291,7 @@ export function generateStudioAdvisorReport(
         const cur = new Date(`${ymd}T00:00:00`);
         if (cur >= bStart && cur <= bEnd) occupied += 1;
       }
+      if (hasSdeOnDay) occupied = STUDIO_CONFIG.DAILY_MAX_SLOTS;
     }
 
     const freeSlots = holidayOrSun ? 0 : Math.max(0, STUDIO_CONFIG.DAILY_MAX_SLOTS - occupied);
@@ -299,7 +324,9 @@ export function generateStudioAdvisorReport(
       slotsCount: c.totalBookings || 1,
     }));
 
-  const totalPendingBalance = clients.reduce((sum, c) => sum + (c.totalPending || 0), 0);
+  const totalPendingBalance = clients
+    .filter((c) => c.region !== "foreign")
+    .reduce((sum, c) => sum + (c.totalPending || 0), 0);
 
   // 5. Business Suggestions (Gujarati)
   const businessSuggestions: StudioAdvisorReport["businessSuggestions"] = [];

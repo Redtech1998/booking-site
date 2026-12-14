@@ -11,6 +11,8 @@ import {
 } from "@/lib/invoiceDefaults";
 import { Check, MessageSquare, Printer, X } from "lucide-react";
 
+import { buildSafeWhatsAppUrl } from "@/lib/clientMessages";
+
 interface TaxInvoiceModalProps {
   invoice: Invoice;
   onClose: () => void;
@@ -32,13 +34,38 @@ export default function TaxInvoiceModal({
     upiId: invoice.bankDetails?.upiId || RSE_BANK_DEFAULTS.upiId,
   };
 
+  const currency = invoice.currency || "INR";
+  const currSym = currency === "USD" ? "$" : currency === "GBP" ? "£" : currency === "EUR" ? "€" : "₹";
+  const taxMode =
+    invoice.taxMode ||
+    (currency !== "INR"
+      ? "export_lut"
+      : (invoice.placeOfSupply || "Gujarat").toLowerCase().includes("gujarat")
+      ? "cgst_sgst"
+      : "igst");
+
   const previousBalance = Math.max(0, invoice.previousBalance ?? 0);
   const advancePaid = Math.max(0, invoice.advancePaid ?? 0);
   const invoiceTotal = Math.max(0, invoice.totalAmount ?? 0);
+  const subtotal = Math.max(0, invoice.subtotal ?? invoiceTotal);
+  const discountAmt = Math.max(0, invoice.discount ?? 0);
+  const taxAmt = Math.max(0, invoice.taxAmount ?? 0);
   const currentBalance = Math.max(0, invoiceTotal + previousBalance - advancePaid);
   const qrPayAmount = currentBalance > 0 ? currentBalance : invoiceTotal;
 
   useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  useEffect(() => {
+    if (currency !== "INR") {
+      setQrDataUrl("");
+      return;
+    }
     const upiUri = `upi://pay?pa=${encodeURIComponent(bank.upiId)}&pn=${encodeURIComponent(
       RSE_COMPANY_INFO.legalName
     )}${qrPayAmount > 0 ? `&am=${qrPayAmount}` : ""}&cu=INR`;
@@ -49,36 +76,50 @@ export default function TaxInvoiceModal({
     })
       .then((url) => setQrDataUrl(url))
       .catch(() => setQrDataUrl(""));
-  }, [bank.upiId, qrPayAmount]);
+  }, [bank.upiId, qrPayAmount, currency]);
 
   const totalQty = useMemo(
     () => invoice.items.reduce((sum, item) => sum + (Number(item.quantity) || 1), 0),
     [invoice.items]
   );
 
-  // Group HSN/SAC tax summary rows (exact MyBillBook format)
+  // Group HSN/SAC tax summary rows with proportional discount distribution
   const taxBreakdown = useMemo(() => {
-    const gstPct = Math.max(0, invoice.gstPercent ?? 0);
+    const gstPct = taxMode === "export_lut" ? 0 : Math.max(0, invoice.gstPercent ?? 0);
     const halfPct = gstPct / 2;
     const disc = Math.max(0, invoice.discount ?? 0);
     const groups = new Map<string, number>();
+    let totalRaw = 0;
 
     for (const item of invoice.items) {
       const key = (item.sacCode || "-").trim() || "-";
-      groups.set(key, (groups.get(key) || 0) + (item.amount || 0));
+      const amt = item.amount || 0;
+      groups.set(key, (groups.get(key) || 0) + amt);
+      totalRaw += amt;
     }
 
-    const entries = Array.from(groups.entries()).map(([sac, rawVal], i, arr) => {
-      const taxable = i === arr.length - 1 ? Math.max(0, rawVal - disc) : rawVal;
+    let remainingDisc = Math.min(disc, totalRaw);
+    const rawEntries = Array.from(groups.entries());
+    const entries = rawEntries.map(([sac, rawVal], i) => {
+      const shareDisc =
+        totalRaw > 0
+          ? i === rawEntries.length - 1
+            ? remainingDisc
+            : Math.min(remainingDisc, Math.round((rawVal / totalRaw) * disc))
+          : 0;
+      remainingDisc = Math.max(0, remainingDisc - shareDisc);
+      const taxable = Math.max(0, rawVal - shareDisc);
       const totalTax = Math.round((taxable * gstPct) / 100);
-      const halfTax = Math.round((totalTax / 2) * 100) / 100;
+      const halfTax = taxMode === "cgst_sgst" ? Math.round((totalTax / 2) * 100) / 100 : 0;
       return {
         sac,
         taxable,
-        cgstPct: halfPct,
+        cgstPct: taxMode === "cgst_sgst" ? halfPct : 0,
         cgstAmt: halfTax,
-        sgstPct: halfPct,
+        sgstPct: taxMode === "cgst_sgst" ? halfPct : 0,
         sgstAmt: halfTax,
+        igstPct: taxMode === "igst" ? gstPct : 0,
+        igstAmt: taxMode === "igst" ? totalTax : 0,
         totalTax,
       };
     });
@@ -87,10 +128,12 @@ export default function TaxInvoiceModal({
       entries.push({
         sac: "-",
         taxable: Math.max(0, invoice.subtotal - disc),
-        cgstPct: halfPct,
+        cgstPct: taxMode === "cgst_sgst" ? halfPct : 0,
         cgstAmt: 0,
-        sgstPct: halfPct,
+        sgstPct: taxMode === "cgst_sgst" ? halfPct : 0,
         sgstAmt: 0,
+        igstPct: taxMode === "igst" ? gstPct : 0,
+        igstAmt: 0,
         totalTax: invoice.taxAmount || 0,
       });
     }
@@ -98,45 +141,55 @@ export default function TaxInvoiceModal({
     const totalTaxable = entries.reduce((s, e) => s + e.taxable, 0);
     const totalCgst = entries.reduce((s, e) => s + e.cgstAmt, 0);
     const totalSgst = entries.reduce((s, e) => s + e.sgstAmt, 0);
+    const totalIgst = entries.reduce((s, e) => s + e.igstAmt, 0);
     const totalTaxAmt = entries.reduce((s, e) => s + e.totalTax, 0);
 
-    return { entries, totalTaxable, totalCgst, totalSgst, totalTaxAmt };
-  }, [invoice]);
+    return { entries, totalTaxable, totalCgst, totalSgst, totalIgst, totalTaxAmt };
+  }, [invoice, taxMode]);
 
-  const cleanPhone = (invoice.phone || "").replace(/\D/g, "");
-  const whatsappUrl = `https://wa.me/${
-    cleanPhone.length === 10 ? "91" + cleanPhone : cleanPhone
-  }?text=${encodeURIComponent(
-    `નમસ્તે ${invoice.studioName || invoice.clientName} 🙏\n\n*Red Smile Entertainments* તરફથી તમારું બિલ *${
-      invoice.invoiceNumber
-    }*:\n• તારીખ: ${formatInvoiceDateDDMMYYYY(
-      invoice.issueDate
-    )}\n• આ બિલની રકમ: ₹${invoiceTotal.toLocaleString("en-IN")}${
-      previousBalance > 0
-        ? `\n• અગાઉની બાકી: ₹${previousBalance.toLocaleString("en-IN")}`
-        : ""
-    }\n• કુલ બાકી રકમ (Current Balance): *₹${currentBalance.toLocaleString(
-      "en-IN"
-    )}*\n\nUPI ID: ${bank.upiId}\nBank: ${bank.bankName} (A/C: ${
-      bank.accountNumber
-    }, IFSC: ${bank.ifsc})\n\nઆભાર!\nRed Smile Entertainments`
-  )}`;
+  const waMessage = `નમસ્તે ${invoice.studioName || invoice.clientName} 🙏\n\n*Red Smile Entertainments* તરફથી તમારું બિલ *${
+    invoice.invoiceNumber
+  }*:\n• તારીખ: ${formatInvoiceDateDDMMYYYY(
+    invoice.issueDate
+  )}\n• આ બિલની રકમ: ${currSym}${invoiceTotal.toLocaleString("en-IN")}${
+    previousBalance > 0
+      ? `\n• અગાઉની બાકી: ${currSym}${previousBalance.toLocaleString("en-IN")}`
+      : ""
+  }\n• કુલ બાકી રકમ (Current Balance): *${currSym}${currentBalance.toLocaleString(
+    "en-IN"
+  )}*${currency === "INR" ? `\n\nUPI ID: ${bank.upiId}` : ""}\nBank: ${bank.bankName} (A/C: ${
+    bank.accountNumber
+  }, IFSC: ${bank.ifsc})\n\nઆભાર!\nRed Smile Entertainments`;
+
+  const whatsappUrl = buildSafeWhatsAppUrl(
+    invoice.phone,
+    waMessage,
+    currency === "INR" ? "indian" : "foreign"
+  );
 
   return (
-    <div className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 overflow-y-auto print:bg-white print:p-0">
+    <div
+      className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-sm flex items-start sm:items-center justify-center p-3 sm:p-5 overflow-y-auto print:static print:bg-white print:p-0"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Tax Invoice ${invoice.invoiceNumber}`}
+      onClick={onClose}
+    >
       <style
         dangerouslySetInnerHTML={{
           __html: `
             @media print {
               body * { visibility: hidden !important; }
-              #printableTaxInvoiceArea, #printableTaxInvoiceArea * { visibility: visible !important; }
+              #printableTaxInvoiceArea, #printableTaxInvoiceArea * {
+                visibility: visible !important;
+                -webkit-print-color-adjust: exact !important;
+                print-color-adjust: exact !important;
+              }
               #printableTaxInvoiceArea {
-                position: fixed !important;
-                left: 0 !important;
-                top: 0 !important;
+                position: static !important;
                 width: 100% !important;
                 margin: 0 !important;
-                padding: 20px !important;
+                padding: 12px !important;
                 background: white !important;
                 box-shadow: none !important;
               }
@@ -144,7 +197,10 @@ export default function TaxInvoiceModal({
           `,
         }}
       />
-      <div className="bg-white border border-black/15 rounded-[18px] w-full max-w-[820px] shadow-2xl overflow-hidden print:border-0 print:rounded-none print:shadow-none print:max-w-none my-auto">
+      <div
+        className="bg-white border border-black/15 rounded-[18px] w-full max-w-[820px] shadow-2xl overflow-hidden print:border-0 print:rounded-none print:shadow-none print:max-w-none my-auto"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Top Action Bar (Hidden when printing) */}
         <div className="bg-[#f5f5f7] px-5 py-3 border-b border-black/10 flex flex-wrap justify-between items-center gap-2 print:hidden">
           <div className="flex items-center gap-2.5">
@@ -225,9 +281,9 @@ export default function TaxInvoiceModal({
 
           {/* Main Outer Box 1: Company Header + Invoice Meta + Bill To */}
           <div className="border border-[#1f2937]">
-            <div className="grid grid-cols-12 border-b border-[#1f2937]">
+            <div className="grid grid-cols-1 sm:grid-cols-12 border-b border-[#1f2937]">
               {/* Left: Logo + Company Details */}
-              <div className="col-span-7 p-3.5 flex gap-3.5 border-r border-[#1f2937]">
+              <div className="sm:col-span-7 p-3.5 flex gap-3.5 sm:border-r border-b sm:border-b-0 border-[#1f2937]">
                 <img
                   src="/rse-logo.png"
                   alt="Red Smile Entertainments Logo"
@@ -261,7 +317,7 @@ export default function TaxInvoiceModal({
               </div>
 
               {/* Right: Invoice No, Date, Due Date */}
-              <div className="col-span-5 p-3.5 flex items-center justify-center">
+              <div className="sm:col-span-5 p-3.5 flex items-center justify-center">
                 <div className="grid grid-cols-3 gap-2 w-full text-center">
                   <div>
                     <div className="text-[10px] font-bold text-[#111827]">Invoice No.</div>
@@ -310,8 +366,8 @@ export default function TaxInvoiceModal({
           </div>
 
           {/* Services Table */}
-          <div className="mt-2.5 border border-[#1f2937]">
-            <table className="w-full border-collapse text-[10.5px]">
+          <div className="mt-2.5 border border-[#1f2937] overflow-x-auto">
+            <table className="w-full min-w-[560px] border-collapse text-[10.5px]">
               <thead>
                 <tr className="bg-[#e5e7eb] border-b border-[#1f2937] font-bold text-[#111827]">
                   <th className="py-1.5 px-2 text-center border-r border-[#1f2937] w-[48px]">
@@ -364,21 +420,21 @@ export default function TaxInvoiceModal({
                   <td />
                 </tr>
 
-                {/* TOTAL Row */}
-                <tr className="bg-[#e5e7eb] border-t border-[#1f2937] font-bold">
+                {/* SUBTOTAL Row */}
+                <tr className="bg-[#f3f4f6] border-t border-[#1f2937] font-semibold">
                   <td className="py-1.5 px-2 border-r border-[#1f2937]" />
-                  <td className="py-1.5 px-3 text-right border-r border-[#1f2937]">TOTAL</td>
+                  <td className="py-1.5 px-3 text-right border-r border-[#1f2937]">SUBTOTAL</td>
                   <td className="py-1.5 px-2 text-right border-r border-[#1f2937]">
                     {totalQty}
                   </td>
                   <td className="py-1.5 px-2.5 border-r border-[#1f2937]" />
                   <td className="py-1.5 px-3 text-right font-mono">
-                    ₹ {invoiceTotal.toLocaleString("en-IN")}
+                    {currSym} {subtotal.toLocaleString("en-IN")}
                   </td>
                 </tr>
 
                 {/* DISCOUNT Row (when > 0) */}
-                {(invoice.discount ?? 0) > 0 && (
+                {discountAmt > 0 && (
                   <tr className="border-t border-[#1f2937]">
                     <td className="py-1.5 px-2 border-r border-[#1f2937]" />
                     <td className="py-1.5 px-3 text-right font-bold border-r border-[#1f2937]">
@@ -387,10 +443,36 @@ export default function TaxInvoiceModal({
                     <td className="py-1.5 px-2 border-r border-[#1f2937]" />
                     <td className="py-1.5 px-2.5 border-r border-[#1f2937]" />
                     <td className="py-1.5 px-3 text-right font-mono">
-                      - ₹ {(invoice.discount || 0).toLocaleString("en-IN")}
+                      - {currSym} {discountAmt.toLocaleString("en-IN")}
                     </td>
                   </tr>
                 )}
+
+                {/* GST Row (when > 0) */}
+                {taxAmt > 0 && (
+                  <tr className="border-t border-[#1f2937]">
+                    <td className="py-1.5 px-2 border-r border-[#1f2937]" />
+                    <td className="py-1.5 px-3 text-right font-bold border-r border-[#1f2937]">
+                      {taxMode === "igst" ? `IGST (${invoice.gstPercent || 18}%)` : `GST (${invoice.gstPercent || 18}%)`}
+                    </td>
+                    <td className="py-1.5 px-2 border-r border-[#1f2937]" />
+                    <td className="py-1.5 px-2.5 border-r border-[#1f2937]" />
+                    <td className="py-1.5 px-3 text-right font-mono">
+                      + {currSym} {taxAmt.toLocaleString("en-IN")}
+                    </td>
+                  </tr>
+                )}
+
+                {/* TOTAL Row */}
+                <tr className="bg-[#e5e7eb] border-t border-[#1f2937] font-bold">
+                  <td className="py-1.5 px-2 border-r border-[#1f2937]" />
+                  <td className="py-1.5 px-3 text-right border-r border-[#1f2937]">TOTAL</td>
+                  <td className="py-1.5 px-2 text-right border-r border-[#1f2937]" />
+                  <td className="py-1.5 px-2.5 border-r border-[#1f2937]" />
+                  <td className="py-1.5 px-3 text-right font-mono">
+                    {currSym} {invoiceTotal.toLocaleString("en-IN")}
+                  </td>
+                </tr>
 
                 {/* PREVIOUS BALANCE Row */}
                 <tr className="border-t border-[#1f2937]">
@@ -401,7 +483,7 @@ export default function TaxInvoiceModal({
                   <td className="py-1.5 px-2 border-r border-[#1f2937]" />
                   <td className="py-1.5 px-2.5 border-r border-[#1f2937]" />
                   <td className="py-1.5 px-3 text-right font-bold font-mono">
-                    ₹ {previousBalance.toLocaleString("en-IN")}
+                    {currSym} {previousBalance.toLocaleString("en-IN")}
                   </td>
                 </tr>
 
@@ -415,7 +497,7 @@ export default function TaxInvoiceModal({
                     <td className="py-1.5 px-2 border-r border-[#1f2937]" />
                     <td className="py-1.5 px-2.5 border-r border-[#1f2937]" />
                     <td className="py-1.5 px-3 text-right font-bold font-mono text-emerald-700">
-                      - ₹ {advancePaid.toLocaleString("en-IN")}
+                      - {currSym} {advancePaid.toLocaleString("en-IN")}
                     </td>
                   </tr>
                 )}
@@ -429,7 +511,7 @@ export default function TaxInvoiceModal({
                   <td className="py-1.5 px-2 border-r border-[#1f2937]" />
                   <td className="py-1.5 px-2.5 border-r border-[#1f2937]" />
                   <td className="py-1.5 px-3 text-right font-extrabold font-mono">
-                    ₹ {currentBalance.toLocaleString("en-IN")}
+                    {currSym} {currentBalance.toLocaleString("en-IN")}
                   </td>
                 </tr>
               </tbody>
@@ -437,8 +519,8 @@ export default function TaxInvoiceModal({
           </div>
 
           {/* HSN / SAC Tax Breakdown Table */}
-          <div className="mt-2.5 border border-[#1f2937]">
-            <table className="w-full border-collapse text-[10px]">
+          <div className="mt-2.5 border border-[#1f2937] overflow-x-auto">
+            <table className="w-full min-w-[520px] border-collapse text-[10px]">
               <thead>
                 <tr className="bg-[#e5e7eb] border-b border-[#1f2937] font-bold">
                   <th
@@ -453,21 +535,38 @@ export default function TaxInvoiceModal({
                   >
                     Taxable Value
                   </th>
-                  <th colSpan={2} className="py-0.5 px-2 text-center border-r border-[#1f2937] border-b border-[#1f2937]">
-                    CGST
-                  </th>
-                  <th colSpan={2} className="py-0.5 px-2 text-center border-r border-[#1f2937] border-b border-[#1f2937]">
-                    SGST
-                  </th>
+                  {taxMode === "igst" ? (
+                    <th colSpan={2} className="py-0.5 px-2 text-center border-r border-[#1f2937] border-b border-[#1f2937]">
+                      IGST
+                    </th>
+                  ) : (
+                    <>
+                      <th colSpan={2} className="py-0.5 px-2 text-center border-r border-[#1f2937] border-b border-[#1f2937]">
+                        CGST
+                      </th>
+                      <th colSpan={2} className="py-0.5 px-2 text-center border-r border-[#1f2937] border-b border-[#1f2937]">
+                        SGST
+                      </th>
+                    </>
+                  )}
                   <th rowSpan={2} className="py-1 px-2 text-center w-[155px]">
                     Total Tax Amount
                   </th>
                 </tr>
                 <tr className="bg-[#e5e7eb] border-b border-[#1f2937] font-bold">
-                  <th className="py-0.5 px-2 text-center border-r border-[#1f2937]">Rate</th>
-                  <th className="py-0.5 px-2 text-center border-r border-[#1f2937]">Amount</th>
-                  <th className="py-0.5 px-2 text-center border-r border-[#1f2937]">Rate</th>
-                  <th className="py-0.5 px-2 text-center border-r border-[#1f2937]">Amount</th>
+                  {taxMode === "igst" ? (
+                    <>
+                      <th className="py-0.5 px-2 text-center border-r border-[#1f2937]">Rate</th>
+                      <th className="py-0.5 px-2 text-center border-r border-[#1f2937]">Amount</th>
+                    </>
+                  ) : (
+                    <>
+                      <th className="py-0.5 px-2 text-center border-r border-[#1f2937]">Rate</th>
+                      <th className="py-0.5 px-2 text-center border-r border-[#1f2937]">Amount</th>
+                      <th className="py-0.5 px-2 text-center border-r border-[#1f2937]">Rate</th>
+                      <th className="py-0.5 px-2 text-center border-r border-[#1f2937]">Amount</th>
+                    </>
+                  )}
                 </tr>
               </thead>
               <tbody>
@@ -477,20 +576,27 @@ export default function TaxInvoiceModal({
                     <td className="py-1 px-2 text-right border-r border-[#1f2937] font-mono">
                       {row.taxable.toLocaleString("en-IN")}
                     </td>
-                    <td className="py-1 px-2 text-right border-r border-[#1f2937]">
-                      {row.cgstPct}%
-                    </td>
-                    <td className="py-1 px-2 text-right border-r border-[#1f2937] font-mono">
-                      {row.cgstAmt.toLocaleString("en-IN")}
-                    </td>
-                    <td className="py-1 px-2 text-right border-r border-[#1f2937]">
-                      {row.sgstPct}%
-                    </td>
-                    <td className="py-1 px-2 text-right border-r border-[#1f2937] font-mono">
-                      {row.sgstAmt.toLocaleString("en-IN")}
-                    </td>
+                    {taxMode === "igst" ? (
+                      <>
+                        <td className="py-1 px-2 text-right border-r border-[#1f2937]">{row.igstPct}%</td>
+                        <td className="py-1 px-2 text-right border-r border-[#1f2937] font-mono">
+                          {row.igstAmt.toLocaleString("en-IN")}
+                        </td>
+                      </>
+                    ) : (
+                      <>
+                        <td className="py-1 px-2 text-right border-r border-[#1f2937]">{row.cgstPct}%</td>
+                        <td className="py-1 px-2 text-right border-r border-[#1f2937] font-mono">
+                          {row.cgstAmt.toLocaleString("en-IN")}
+                        </td>
+                        <td className="py-1 px-2 text-right border-r border-[#1f2937]">{row.sgstPct}%</td>
+                        <td className="py-1 px-2 text-right border-r border-[#1f2937] font-mono">
+                          {row.sgstAmt.toLocaleString("en-IN")}
+                        </td>
+                      </>
+                    )}
                     <td className="py-1 px-2 text-right font-mono">
-                      ₹ {row.totalTax.toLocaleString("en-IN")}
+                      {currSym} {row.totalTax.toLocaleString("en-IN")}
                     </td>
                   </tr>
                 ))}
@@ -499,16 +605,27 @@ export default function TaxInvoiceModal({
                   <td className="py-1 px-2 text-right border-r border-[#1f2937] font-mono">
                     {taxBreakdown.totalTaxable.toLocaleString("en-IN")}
                   </td>
-                  <td className="py-1 px-2 border-r border-[#1f2937]" />
-                  <td className="py-1 px-2 text-right border-r border-[#1f2937] font-mono">
-                    {taxBreakdown.totalCgst.toLocaleString("en-IN")}
-                  </td>
-                  <td className="py-1 px-2 border-r border-[#1f2937]" />
-                  <td className="py-1 px-2 text-right border-r border-[#1f2937] font-mono">
-                    {taxBreakdown.totalSgst.toLocaleString("en-IN")}
-                  </td>
+                  {taxMode === "igst" ? (
+                    <>
+                      <td className="py-1 px-2 border-r border-[#1f2937]" />
+                      <td className="py-1 px-2 text-right border-r border-[#1f2937] font-mono">
+                        {taxBreakdown.totalIgst.toLocaleString("en-IN")}
+                      </td>
+                    </>
+                  ) : (
+                    <>
+                      <td className="py-1 px-2 border-r border-[#1f2937]" />
+                      <td className="py-1 px-2 text-right border-r border-[#1f2937] font-mono">
+                        {taxBreakdown.totalCgst.toLocaleString("en-IN")}
+                      </td>
+                      <td className="py-1 px-2 border-r border-[#1f2937]" />
+                      <td className="py-1 px-2 text-right border-r border-[#1f2937] font-mono">
+                        {taxBreakdown.totalSgst.toLocaleString("en-IN")}
+                      </td>
+                    </>
+                  )}
                   <td className="py-1 px-2 text-right font-mono">
-                    ₹ {taxBreakdown.totalTaxAmt.toLocaleString("en-IN")}
+                    {currSym} {taxBreakdown.totalTaxAmt.toLocaleString("en-IN")}
                   </td>
                 </tr>
               </tbody>
@@ -521,14 +638,17 @@ export default function TaxInvoiceModal({
               Total Amount (in words)
             </div>
             <div className="text-[10.5px] font-medium text-[#111827] mt-0.5">
-              {numberToIndianWords(invoiceTotal)}
+              {currency === "INR"
+                ? numberToIndianWords(invoiceTotal)
+                : `${currency} ${invoiceTotal.toLocaleString("en-US")} Only`}
+              {taxMode === "export_lut" ? " (Export of Services under LUT — 0% Tax)" : ""}
             </div>
           </div>
 
           {/* 3-Column Footer: Bank Details + Payment QR + Signatory */}
-          <div className="mt-2.5 border border-[#1f2937] grid grid-cols-12">
+          <div className="mt-2.5 border border-[#1f2937] grid grid-cols-1 sm:grid-cols-12">
             {/* Bank Details */}
-            <div className="col-span-4 p-3 border-r border-[#1f2937] text-[10px]">
+            <div className="sm:col-span-4 p-3 sm:border-r border-b sm:border-b-0 border-[#1f2937] text-[10px]">
               <div className="font-bold text-[#111827] mb-1">Bank Details</div>
               <div className="grid grid-cols-12 gap-y-0.5">
                 <span className="col-span-5 text-[#374151]">Name:</span>
@@ -542,38 +662,52 @@ export default function TaxInvoiceModal({
               </div>
             </div>
 
-            {/* Payment QR Code */}
-            <div className="col-span-4 p-3 border-r border-[#1f2937] flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-[10px] font-bold text-[#111827]">Payment QR Code</div>
-                <div className="text-[9.5px] font-bold text-[#111827] mt-1">UPI ID:</div>
-                <div className="text-[9.5px] text-[#374151] break-all">{bank.upiId}</div>
-                <div className="flex flex-wrap items-center gap-1 mt-2 text-[8px] font-bold text-[#4b5563]">
-                  <span className="px-1 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200">
-                    PhonePe
-                  </span>
-                  <span className="px-1 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
-                    GPay
-                  </span>
-                  <span className="px-1 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200">
-                    Paytm
-                  </span>
-                  <span className="px-1 py-0.5 rounded bg-orange-50 text-orange-700 border border-orange-200">
-                    UPI
-                  </span>
+            {/* Payment QR Code / International Wire */}
+            <div className="sm:col-span-4 p-3 sm:border-r border-b sm:border-b-0 border-[#1f2937] flex items-center justify-between gap-2">
+              {currency === "INR" ? (
+                <>
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-bold text-[#111827]">Payment QR Code</div>
+                    <div className="text-[9.5px] font-bold text-[#111827] mt-1">UPI ID:</div>
+                    <div className="text-[9.5px] text-[#374151] break-all">{bank.upiId}</div>
+                    <div className="flex flex-wrap items-center gap-1 mt-2 text-[8px] font-bold text-[#4b5563]">
+                      <span className="px-1 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200">
+                        PhonePe
+                      </span>
+                      <span className="px-1 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
+                        GPay
+                      </span>
+                      <span className="px-1 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200">
+                        Paytm
+                      </span>
+                      <span className="px-1 py-0.5 rounded bg-orange-50 text-orange-700 border border-orange-200">
+                        UPI
+                      </span>
+                    </div>
+                  </div>
+                  {qrDataUrl && (
+                    <img
+                      src={qrDataUrl}
+                      alt="UPI Payment QR Code"
+                      className="w-[84px] h-[84px] shrink-0 border border-black/10 rounded"
+                    />
+                  )}
+                </>
+              ) : (
+                <div className="min-w-0 space-y-1 text-[9.5px]">
+                  <div className="text-[10px] font-bold text-[#111827]">
+                    International Wire / Wise
+                  </div>
+                  <p className="text-[#374151]">
+                    Remit <strong>{currSym}{qrPayAmount.toLocaleString("en-US")} {currency}</strong> via Wire / Wise / Remitly using IFSC <strong>{bank.ifsc}</strong>.
+                  </p>
+                  <p className="text-[#525252]">Email receipt: Hello@rse-edit.com</p>
                 </div>
-              </div>
-              {qrDataUrl && (
-                <img
-                  src={qrDataUrl}
-                  alt="UPI Payment QR Code"
-                  className="w-[84px] h-[84px] shrink-0 border border-black/10 rounded"
-                />
               )}
             </div>
 
             {/* Authorised Signatory */}
-            <div className="col-span-4 p-3 flex flex-col items-center justify-end text-center">
+            <div className="sm:col-span-4 p-3 flex flex-col items-center justify-end text-center">
               <div className="font-serif italic text-[17px] text-[#4b5563] tracking-wider mb-1 select-none">
                 K. S. Rao
               </div>

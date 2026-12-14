@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { STAFF as SEED_STAFF } from "@/data/seed";
+import fs from "fs";
+import path from "path";
 import { DEFAULT_HOLIDAYS } from "@/data/servicesData";
 import {
   isMongoConfigured,
@@ -7,11 +8,13 @@ import {
   fetchStaffFromMongo,
   fetchClientsFromMongo,
   fetchStudioSettingsFromMongo,
+  fetchLeavesFromMongo,
 } from "@/lib/mongodb";
+import { getInitialSeedStaff } from "@/lib/serverSeed";
 import { reconcileClientsFromBookings } from "@/lib/clientSync";
 import { generateStudioAdvisorReport, answerStudioQuestion } from "@/lib/studioIntelligence";
-import fs from "fs";
-import path from "path";
+import { requireStudioPermission } from "@/lib/studioServerAuth";
+import { mergeAnnualFestivals } from "@/lib/annualFestivals";
 
 export const dynamic = "force-dynamic";
 
@@ -26,6 +29,9 @@ function readJsonFallback<T>(filename: string, fallback: T): T {
 }
 
 export async function POST(req: NextRequest) {
+  const auth = await requireStudioPermission(req, "canViewAllBookings");
+  if (!auth.ok) return auth.response;
+
   try {
     const body = await req.json().catch(() => ({}));
     const question = typeof body?.question === "string" ? body.question : "";
@@ -33,27 +39,40 @@ export async function POST(req: NextRequest) {
     let bookings = Array.isArray(body?.bookings) ? body.bookings : [];
     let staff = Array.isArray(body?.staff) ? body.staff : [];
     let clients = Array.isArray(body?.clients) ? body.clients : [];
-    let holidays = Array.isArray(body?.holidays) ? body.holidays : DEFAULT_HOLIDAYS;
+    let leaves = Array.isArray(body?.leaves) ? body.leaves : [];
+    let holidays = Array.isArray(body?.holidays)
+      ? body.holidays
+      : mergeAnnualFestivals(DEFAULT_HOLIDAYS);
 
-    if (bookings.length === 0 && isMongoConfigured()) {
-      bookings = (await fetchBookingsFromMongo()) || readJsonFallback("bookings-live.json", []);
+    if (bookings.length === 0) {
+      bookings =
+        (isMongoConfigured() ? await fetchBookingsFromMongo().catch(() => null) : null) ||
+        readJsonFallback("bookings-live.json", []);
     }
-    if (staff.length === 0 && isMongoConfigured()) {
-      staff = (await fetchStaffFromMongo()) || readJsonFallback("staff-live.json", SEED_STAFF);
+    if (staff.length === 0) {
+      staff =
+        (isMongoConfigured() ? await fetchStaffFromMongo().catch(() => null) : null) ||
+        readJsonFallback("staff-live.json", getInitialSeedStaff());
     }
-    if (clients.length === 0 && isMongoConfigured()) {
-      const mc = (await fetchClientsFromMongo()) || [];
+    if (clients.length === 0) {
+      const mc =
+        (isMongoConfigured() ? await fetchClientsFromMongo().catch(() => null) : null) ||
+        readJsonFallback("clients-live.json", []);
       clients = reconcileClientsFromBookings(bookings, mc);
     }
+    if (leaves.length === 0) {
+      leaves =
+        (isMongoConfigured() ? await fetchLeavesFromMongo().catch(() => null) : null) ||
+        readJsonFallback("leaves-live.json", []);
+    }
     if (isMongoConfigured()) {
-      const st = await fetchStudioSettingsFromMongo();
-      if (st?.holidays && st.holidays.length > 0) holidays = st.holidays;
+      const st = await fetchStudioSettingsFromMongo().catch(() => null);
+      if (st?.holidays && st.holidays.length > 0) holidays = mergeAnnualFestivals(st.holidays);
     }
 
-    const report = generateStudioAdvisorReport(bookings, staff, clients, holidays);
+    const report = generateStudioAdvisorReport(bookings, staff, clients, holidays, leaves);
     let answer = question ? answerStudioQuestion(question, report) : report.summaryHeadline;
 
-    // Optional live Gemini AI enrichment if GEMINI_API_KEY is configured in environment
     const geminiKey = process.env.GEMINI_API_KEY;
     if (question && geminiKey) {
       try {

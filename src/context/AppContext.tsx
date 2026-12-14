@@ -31,6 +31,13 @@ import {
 } from "@/data/servicesData";
 import { generateBookingCode } from "@/lib/bookingCode";
 import { reconcileClientsFromBookings } from "@/lib/clientSync";
+import { mergeAnnualFestivals } from "@/lib/annualFestivals";
+import { buildClientStatusWhatsAppMessage } from "@/lib/clientMessages";
+import {
+  getIstTodayString,
+  isBookingOccupyingCapacity,
+  validateBookingSlotRange,
+} from "@/lib/slotCapacity";
 
 interface AppState {
   // Auth
@@ -147,11 +154,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() || "";
   const isOsRoute = pathname.startsWith("/os");
 
-  // Authentication & Staff (Strict Login Required - No Auto-Login as Admin; passwords stripped from client memory)
+  // Authentication & Staff (Strict Login Required - Zero credentials shipped in client bundle)
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
-  const [staff, setStaff] = useState<StaffMember[]>(() =>
-    SEED_STAFF.map((s) => ({ ...s, password: "" }))
-  );
+  const [staff, setStaff] = useState<StaffMember[]>([]);
   const currentUser = useMemo(
     () => staff.find((s) => s.id === currentUserId && s.isActive) || null,
     [staff, currentUserId]
@@ -169,7 +174,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [activities, setActivities] = useState<StudioActivityLog[]>([]);
   const [services, setServices] = useState<ServiceDefinition[]>(ALL_SERVICES);
-  const [holidays, setHolidays] = useState<StudioHoliday[]>(DEFAULT_HOLIDAYS);
+  const [holidays, setHolidays] = useState<StudioHoliday[]>(() =>
+    mergeAnnualFestivals(DEFAULT_HOLIDAYS)
+  );
   const [hydrated, setHydrated] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
@@ -204,7 +211,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       };
 
       fetchPublicAvailability();
-      const interval = setInterval(fetchPublicAvailability, 30000);
+      const interval = setInterval(() => {
+        if (typeof document === "undefined" || document.visibilityState === "visible") {
+          fetchPublicAvailability();
+        }
+      }, 30000);
       const handleFocus = () => fetchPublicAvailability();
       window.addEventListener("focus", handleFocus);
       return () => {
@@ -213,135 +224,132 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       };
     }
 
-    try {
-      // Session-only login persistence: survives Cmd+R reload all day,
-      // auto-logs out when browser closes or Mac shuts down in the evening
-      const sid = sessionStorage.getItem("rse_session_user_id");
-      if (sid) {
-        setCurrentUserId(sid);
-      } else {
-        setCurrentUserId(null);
-      }
-      localStorage.removeItem("rse_user_id");
-      localStorage.removeItem("rse_user");
+    // Verify signed HttpOnly cookie via /api/auth/me (plus sleep/overnight idle lock)
+    const restoreSession = async () => {
+      try {
+        localStorage.removeItem("rse_user_id");
+        localStorage.removeItem("rse_user");
 
-      const st = localStorage.getItem("rse_staff_v2");
-      if (st) {
-        const parsedStaff = JSON.parse(st);
-        if (Array.isArray(parsedStaff) && parsedStaff.some((s: StaffMember) => s.email?.includes("@rse-edit.com"))) {
-          setStaff(parsedStaff.map((s: StaffMember) => ({ ...s, password: "" })));
+        const todayIst = getIstTodayString();
+        const loginDay = localStorage.getItem("rse_login_date_ist");
+        const lastActiveTs = Number(localStorage.getItem("rse_last_active_ts") || "0");
+        const isIdleExpired = lastActiveTs > 0 && Date.now() - lastActiveTs > 4 * 3600 * 1000;
+        const isOvernightChanged = Boolean(loginDay && loginDay !== todayIst);
+
+        if (isIdleExpired || isOvernightChanged) {
+          sessionStorage.removeItem("rse_session_user_id");
+          localStorage.removeItem("rse_last_active_ts");
+          localStorage.removeItem("rse_login_date_ist");
+          await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+          setCurrentUserId(null);
+          setHydrated(true);
+          return;
         }
-      }
 
-      if (sid) {
-        const att = localStorage.getItem("rse_attendance_v2");
-        if (att) setAttendance(JSON.parse(att));
-
-        const lv = localStorage.getItem("rse_leaves_v2");
-        if (lv) setLeaveRequests(JSON.parse(lv));
-
-        try {
-          localStorage.removeItem("rse_bookings_v2");
-          const b = localStorage.getItem("rse_bookings_v3");
-          if (b) {
-            const parsed = JSON.parse(b);
-            setBookings(Array.isArray(parsed) ? parsed : []);
+        const meRes = await fetch("/api/auth/me", { cache: "no-store" });
+        if (meRes.ok) {
+          const meData = await meRes.json();
+          if (meData?.authenticated && meData?.user?.id) {
+            const u: StaffMember = meData.user;
+            setStaff((prev) =>
+              prev.some((s) => s.id === u.id)
+                ? prev.map((s) => (s.id === u.id ? u : s))
+                : [u, ...prev]
+            );
+            setCurrentUserId(u.id);
+            localStorage.setItem("rse_last_active_ts", String(Date.now()));
+            if (!loginDay) localStorage.setItem("rse_login_date_ist", todayIst);
+          } else {
+            setCurrentUserId(null);
           }
-        } catch (_) {}
+        } else {
+          setCurrentUserId(null);
+        }
 
-        const c = localStorage.getItem("rse_clients_v2");
-        if (c) setClients(JSON.parse(c));
+        const s = localStorage.getItem("rse_services_v2");
+        if (s) setServices(JSON.parse(s));
+        const h = localStorage.getItem("rse_holidays_v2");
+        if (h) setHolidays(mergeAnnualFestivals(JSON.parse(h)));
+      } catch (_) {}
+      setHydrated(true);
+    };
 
-        const inv = localStorage.getItem("rse_invoices_v2");
-        if (inv) setInvoices(JSON.parse(inv));
-      }
-
-      const s = localStorage.getItem("rse_services_v2");
-      if (s) setServices(JSON.parse(s));
-
-      const h = localStorage.getItem("rse_holidays_v2");
-      if (h) setHolidays(JSON.parse(h));
-    } catch (_) {}
-    setHydrated(true);
+    restoreSession();
   }, [isOsRoute]);
 
-  // Initial & continuous sync ONLY after verified login on /os (Zero PII pre-login)
+  // Initial & continuous parallel sync ONLY after verified login on /os (Zero PII pre-login)
   useEffect(() => {
     if (!isOsRoute || !currentUserId) return;
 
-    const fetchStudioData = async () => {
-      // 1. Bookings Sync
+    const checkSessionActivity = async () => {
+      const todayIst = getIstTodayString();
+      const loginDay = localStorage.getItem("rse_login_date_ist");
+      const lastTs = Number(localStorage.getItem("rse_last_active_ts") || "0");
+      if ((loginDay && loginDay !== todayIst) || (lastTs > 0 && Date.now() - lastTs > 4 * 3600 * 1000)) {
+        sessionStorage.removeItem("rse_session_user_id");
+        localStorage.removeItem("rse_last_active_ts");
+        localStorage.removeItem("rse_login_date_ist");
+        await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+        setCurrentUserId(null);
+        return false;
+      }
+      return true;
+    };
+
+    const touchActivity = () => {
       try {
-        const res = await fetch("/api/bookings", { cache: "no-store" });
-        if (res.ok) {
-          const data = await res.json();
-          if (data && Array.isArray(data.bookings)) {
+        localStorage.setItem("rse_last_active_ts", String(Date.now()));
+        if (!localStorage.getItem("rse_login_date_ist")) {
+          localStorage.setItem("rse_login_date_ist", getIstTodayString());
+        }
+      } catch {}
+    };
+
+    const fetchStudioData = async () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      if (!(await checkSessionActivity())) return;
+
+      const [bRes, invRes, stRes, clRes, attRes, lvRes, setRes, actRes] = await Promise.all([
+        fetch("/api/bookings", { cache: "no-store" }).catch(() => null),
+        fetch("/api/invoices", { cache: "no-store" }).catch(() => null),
+        fetch("/api/staff", { cache: "no-store" }).catch(() => null),
+        fetch("/api/clients", { cache: "no-store" }).catch(() => null),
+        fetch("/api/attendance", { cache: "no-store" }).catch(() => null),
+        fetch("/api/leaves", { cache: "no-store" }).catch(() => null),
+        fetch("/api/studio-settings", { cache: "no-store" }).catch(() => null),
+        fetch("/api/activities", { cache: "no-store" }).catch(() => null),
+      ]);
+
+      try {
+        if (bRes?.ok) {
+          const data = await bRes.json();
+          if (Array.isArray(data?.bookings)) {
             setBookings(data.bookings);
             setLastSyncedAt(new Date());
           }
         }
-      } catch (_) {}
-
-      // 2. Invoices Sync (MongoDB Atlas)
-      try {
-        const res = await fetch("/api/invoices", { cache: "no-store" });
-        if (res.ok) {
-          const data = await res.json();
-          if (data && Array.isArray(data.invoices)) {
-            setInvoices(data.invoices);
-          }
+        if (invRes?.ok) {
+          const data = await invRes.json();
+          if (Array.isArray(data?.invoices)) setInvoices(data.invoices);
         }
-      } catch (_) {}
-
-      // 3. Staff & Salaries Sync (MongoDB Atlas)
-      try {
-        const res = await fetch("/api/staff", { cache: "no-store" });
-        if (res.ok) {
-          const data = await res.json();
-          if (data?.staff && Array.isArray(data.staff) && data.staff.length > 0) {
-            setStaff(data.staff);
-          }
+        if (stRes?.ok) {
+          const data = await stRes.json();
+          if (Array.isArray(data?.staff) && data.staff.length > 0) setStaff(data.staff);
         }
-      } catch (_) {}
-
-      // 4. Clients Sync (MongoDB Atlas + automatic booking reconciliation)
-      try {
-        const res = await fetch("/api/clients", { cache: "no-store" });
-        if (res.ok) {
-          const data = await res.json();
-          if (data && Array.isArray(data.clients)) {
-            setClients(data.clients);
-          }
+        if (clRes?.ok) {
+          const data = await clRes.json();
+          if (Array.isArray(data?.clients)) setClients(data.clients);
         }
-      } catch (_) {}
-
-      // 5. Attendance Sync (MongoDB Atlas)
-      try {
-        const res = await fetch("/api/attendance", { cache: "no-store" });
-        if (res.ok) {
-          const data = await res.json();
-          if (data && Array.isArray(data.attendance)) {
-            setAttendance(data.attendance);
-          }
+        if (attRes?.ok) {
+          const data = await attRes.json();
+          if (Array.isArray(data?.attendance)) setAttendance(data.attendance);
         }
-      } catch (_) {}
-
-      // 6. Leave Requests Sync (MongoDB Atlas)
-      try {
-        const res = await fetch("/api/leaves", { cache: "no-store" });
-        if (res.ok) {
-          const data = await res.json();
-          if (data && Array.isArray(data.leaves)) {
-            setLeaveRequests(data.leaves);
-          }
+        if (lvRes?.ok) {
+          const data = await lvRes.json();
+          if (Array.isArray(data?.leaves)) setLeaveRequests(data.leaves);
         }
-      } catch (_) {}
-
-      // 7. Studio Settings Sync (Service Catalog, Prices & Holidays from MongoDB Atlas)
-      try {
-        const res = await fetch("/api/studio-settings", { cache: "no-store" });
-        if (res.ok) {
-          const data = await res.json();
+        if (setRes?.ok) {
+          const data = await setRes.json();
           const st = data?.settings;
           const catalogFromDb: ServiceDefinition[] =
             Array.isArray(st?.servicesCatalog) && st.servicesCatalog.length > 0
@@ -363,45 +371,44 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           } else {
             setServices(baseList);
           }
-          if (Array.isArray(st?.holidays) && st.holidays.length > 0) {
+          if (Array.isArray(st?.holidays)) {
             setHolidays(st.holidays);
           }
         }
-      } catch (_) {}
-
-      // 8. Activity Audit Log Sync (MongoDB Atlas)
-      try {
-        const res = await fetch("/api/activities", { cache: "no-store" });
-        if (res.ok) {
-          const data = await res.json();
-          if (data && Array.isArray(data.activities)) {
-            setActivities(data.activities);
-          }
+        if (actRes?.ok) {
+          const data = await actRes.json();
+          if (Array.isArray(data?.activities)) setActivities(data.activities);
         }
       } catch (_) {}
     };
 
     fetchStudioData();
 
-    // Also check daily Morning (9:30 AM IST) / Evening (8:30 PM IST) auto-digest schedule
     const checkDigest = () => {
       fetch("/api/digest/daily", { cache: "no-store" }).catch(() => {});
     };
     const digestTimer = setTimeout(checkDigest, 5000);
     const digestInterval = setInterval(checkDigest, 60000);
-
-    // Auto-poll server every 15 seconds for continuous real-time cross-device sync
     const interval = setInterval(fetchStudioData, 15000);
-    const handleSync = () => fetchStudioData();
-    window.addEventListener("focus", handleSync);
-    window.addEventListener("storage", handleSync);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        fetchStudioData();
+      }
+    };
+    window.addEventListener("focus", fetchStudioData);
+    window.addEventListener("pointerdown", touchActivity);
+    window.addEventListener("keydown", touchActivity);
+    document.addEventListener("visibilitychange", handleVisibility);
 
     return () => {
       clearTimeout(digestTimer);
       clearInterval(digestInterval);
       clearInterval(interval);
-      window.removeEventListener("focus", handleSync);
-      window.removeEventListener("storage", handleSync);
+      window.removeEventListener("focus", fetchStudioData);
+      window.removeEventListener("pointerdown", touchActivity);
+      window.removeEventListener("keydown", touchActivity);
+      document.removeEventListener("visibilitychange", handleVisibility);
     };
   }, [isOsRoute, currentUserId]);
 
@@ -426,7 +433,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } catch (_) {}
   }, [currentUserId, staff, attendance, leaveRequests, bookings, clients, invoices, services, holidays, hydrated, isOsRoute]);
 
-  // Auth Functions — verifies live against MongoDB Atlas first, with local fallback if offline
+  // Auth Functions — verifies strictly via /api/auth/login (signed HttpOnly cookie)
   const login = useCallback(
     async (email: string, pass: string): Promise<{ success: boolean; error?: string }> => {
       const cleanEmail = email.trim().toLowerCase();
@@ -446,30 +453,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               : [...prev, loggedInUser];
           });
           setCurrentUserId(loggedInUser.id);
+          try {
+            localStorage.setItem("rse_last_active_ts", String(Date.now()));
+            localStorage.setItem("rse_login_date_ist", getIstTodayString());
+          } catch {}
           return { success: true };
         }
-        if (data?.error) {
-          return { success: false, error: data.error };
-        }
+        return { success: false, error: data?.error || "ઈમેઈલ અથવા પાસવર્ડ ખોટો છે." };
       } catch {
-        // Fallback to local state when offline
+        return { success: false, error: "સર્વર સાથે કનેક્ટ થઈ શકાયું નથી. ફરી પ્રયાસ કરો." };
       }
-
-      const found = staff.find(
-        (s) =>
-          s.email.trim().toLowerCase() === cleanEmail &&
-          (s.password === pass || s.password === pass.trim())
-      );
-      if (found) {
-        if (!found.isActive) {
-          return { success: false, error: "તમારું ખાતું બંધ (Deactivated) કરેલ છે. એડમિનનો સંપર્ક કરો." };
-        }
-        setCurrentUserId(found.id);
-        return { success: true };
-      }
-      return { success: false, error: "ઈમેઈલ અથવા પાસવર્ડ ખોટો છે." };
     },
-    [staff]
+    []
   );
 
   const logout = useCallback(() => {
@@ -480,6 +475,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setActivities([]);
     try {
       sessionStorage.removeItem("rse_session_user_id");
+      localStorage.removeItem("rse_last_active_ts");
+      localStorage.removeItem("rse_login_date_ist");
       localStorage.removeItem("rse_bookings_v3");
       localStorage.removeItem("rse_clients_v2");
       localStorage.removeItem("rse_invoices_v2");
@@ -530,13 +527,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  // Attendance
+  // Attendance (IST standardized + supports midnight Punch Out)
   const punchIn = useCallback(
     (device: "mac" | "iphone" | "workstation" = "workstation") => {
       if (!currentUser) return;
-      const today = new Date().toISOString().split("T")[0];
+      const today = getIstTodayString();
       const existing = attendance.find(
-        (a) => a.staffId === currentUser.id && a.date === today
+        (a) => a.staffId === currentUser.id && (a.date === today || !a.punchOut)
       );
       if (existing) return;
 
@@ -561,31 +558,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const punchOut = useCallback(() => {
     if (!currentUser) return;
-    const today = new Date().toISOString().split("T")[0];
-    setAttendance((prev) =>
-      prev.map((a) => {
-        if (a.staffId === currentUser.id && a.date === today && !a.punchOut) {
-          const updated = { ...a, punchOut: new Date().toISOString() };
-          if (typeof window !== "undefined") {
-            fetch("/api/attendance", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(updated),
-            }).catch(() => {});
-          }
-          return updated;
-        }
-        return a;
-      })
-    );
+    setAttendance((prev) => {
+      const openIdx = prev.findIndex((a) => a.staffId === currentUser.id && !a.punchOut);
+      if (openIdx < 0) return prev;
+      const updated = { ...prev[openIdx], punchOut: new Date().toISOString() };
+      if (typeof window !== "undefined") {
+        fetch("/api/attendance", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(updated),
+        }).catch(() => {});
+      }
+      return prev.map((a, i) => (i === openIdx ? updated : a));
+    });
   }, [currentUser]);
 
   const todayRecord = currentUser
-    ? attendance.find(
-        (a) =>
-          a.staffId === currentUser.id &&
-          a.date === new Date().toISOString().split("T")[0]
-      )
+    ? attendance.find((a) => a.staffId === currentUser.id && !a.punchOut) ||
+      attendance.find((a) => a.staffId === currentUser.id && a.date === getIstTodayString())
     : undefined;
 
   // Leave Management
@@ -697,21 +687,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         };
       }
 
-      // 4. Daily Capacity check with Same Day Edit full-day exclusivity & multi-day blocking
+      // 4. Daily Capacity check with Same Day Edit exclusivity & Data-Waiting release
       let activeOccupied = 0;
       let hasExclusiveSde = false;
+      const todayIst = getIstTodayString();
       if (!isOsRoute) {
         activeOccupied = publicOccupiedByDate[dateStr] || 0;
         hasExclusiveSde = Boolean(publicExclusiveSdeDates[dateStr]);
       } else {
         for (const b of bookings) {
-          if (
-            b.status === "delivered_done" ||
-            b.status === "preview_sent" ||
-            b.status === "in_client_review"
-          ) {
-            continue;
-          }
+          if (!isBookingOccupyingCapacity(b, todayIst)) continue;
 
           if (isSameDayEditBooking(b) && b.slotDate === dateStr) {
             hasExclusiveSde = true;
@@ -821,23 +806,32 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [services, holidays]
   );
 
-  // Find Next Available Slot
+  // Find Next Available Slot (Checks entire editorDays range + SDE exclusivity)
   const findNextAvailableSlot = useCallback(
     (fromSlotDateStr: string, editorDays: number): string => {
       const cursor = new Date(`${fromSlotDateStr}T00:00:00`);
       cursor.setDate(cursor.getDate() + 1);
+      const isSde = editorDays === 0;
 
-      for (let i = 0; i < 45; i++) {
+      for (let i = 0; i < 60; i++) {
         const ymd = formatLocalYmd(cursor);
         const avail = getSlotAvailability(ymd);
         if (avail.isAvailable) {
-          return ymd;
+          if (!isOsRoute) return ymd;
+          const rangeCheck = validateBookingSlotRange({
+            slotDate: ymd,
+            editorDays: isSde ? 1 : editorDays,
+            isSdeRequest: isSde,
+            bookings,
+            holidays,
+          });
+          if (rangeCheck.available) return ymd;
         }
         cursor.setDate(cursor.getDate() + 1);
       }
       return formatLocalYmd(cursor);
     },
-    [getSlotAvailability]
+    [getSlotAvailability, isOsRoute, bookings, holidays]
   );
 
   // Lookup client by phone (normalizes leading 0 / country codes to last 8-10 digits)
@@ -960,13 +954,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [bookings]
   );
 
-  // Add Booking (Sync wrapper for internal OS / fast modals)
+  // Add Booking (Sync wrapper + authoritative code reconcile + advance->awaiting_footage)
   const addBooking = useCallback(
     (data: Omit<Booking, "id" | "code" | "createdAt">): Booking => {
       const code = generateBookingCode(data.slotDate, bookings);
+      const autoStatus: BookingStatus =
+        data.pricing?.advancePaid && (!data.status || data.status === "new_deposit_pending")
+          ? "awaiting_footage"
+          : data.status || (data.pricing?.advancePaid ? "awaiting_footage" : "new_deposit_pending");
       const newBooking: Booking = {
         ...data,
-        id: `b_${Date.now()}`,
+        status: autoStatus,
+        id: `b_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         code,
         createdAt: new Date().toISOString(),
       };
@@ -975,13 +974,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setBookings(nextBookings);
       syncClientDirectory(newBooking, nextBookings);
 
-      // Sync immediately to server API (also reconciles client in MongoDB)
       if (typeof window !== "undefined") {
         fetch("/api/bookings", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(newBooking),
-        }).catch((e) => console.warn("Failed to sync booking to server:", e));
+        })
+          .then(async (res) => {
+            if (!res.ok) return;
+            const payload = await res.json().catch(() => null);
+            if (payload?.booking?.id) {
+              setBookings((prev) =>
+                prev.map((x) => (x.id === newBooking.id ? payload.booking : x))
+              );
+            }
+          })
+          .catch((e) => console.warn("Failed to sync booking to server:", e));
       }
 
       logActivity({
@@ -1164,7 +1172,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [bookings, logActivity, staff]
   );
 
-  // Record Payment inside Client Account Ledger & sync booking + client balances
+  // Record Payment inside Client Account Ledger & sync booking + client balances (Structured payments[])
   const recordBookingPayment = useCallback(
     (
       bookingId: string,
@@ -1178,36 +1186,80 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const updatedBookings = prev.map((b) => {
           if (b.id !== bookingId) return b;
           const total = Number(b.pricing?.totalAmount || 0);
-          const curAdv = b.pricing?.advancePaid ? Number(b.pricing?.advanceAmount || 0) : 0;
-          const curFin = b.pricing?.finalPaid ? Number(b.pricing?.finalAmount || 0) : 0;
-          const totalPaidAlready = curAdv + curFin;
-          const newTotalPaid = Math.min(total || totalPaidAlready + amountPaidNow, totalPaidAlready + amountPaidNow);
+          const currency = b.pricing?.currency || (b.region === "foreign" ? "USD" : "INR");
+          const sym = currency === "USD" ? "$" : currency === "EUR" ? "€" : currency === "GBP" ? "£" : "₹";
 
-          const nextAdvance =
-            paymentType === "advance"
-              ? Math.max(curAdv, amountPaidNow)
-              : curAdv > 0
-              ? curAdv
-              : Math.min(newTotalPaid, Number(b.pricing?.advanceAmount || Math.round(total / 2)));
-          const nextFinalAmount = Math.max(0, (total || newTotalPaid) - nextAdvance);
-          const remainingAfter = Math.max(0, (total || newTotalPaid) - newTotalPaid);
-          const nextFinalPaid = remainingAfter === 0 && newTotalPaid > nextAdvance;
+          // Seed historical payments if missing so adding partial payment never loses earlier advance
+          const existingPayments = Array.isArray(b.pricing?.payments)
+            ? [...b.pricing.payments]
+            : [
+                ...(b.pricing?.advancePaid && Number(b.pricing?.advanceAmount || 0) > 0
+                  ? [
+                      {
+                        id: `pay_init_adv_${b.id}`,
+                        date: b.createdAt?.slice(0, 10) || getIstTodayString(),
+                        amount: Number(b.pricing.advanceAmount),
+                        mode: "Recorded",
+                        type: "advance" as const,
+                        note: "Initial Advance",
+                      },
+                    ]
+                  : []),
+                ...(b.pricing?.finalPaid && Number(b.pricing?.finalAmount || 0) > 0
+                  ? [
+                      {
+                        id: `pay_init_fin_${b.id}`,
+                        date: getIstTodayString(),
+                        amount: Number(b.pricing.finalAmount),
+                        mode: "Recorded",
+                        type: "final" as const,
+                        note: "Initial Final",
+                      },
+                    ]
+                  : []),
+              ];
+
+          const prevSum = existingPayments.reduce((s, p) => s + (Number(p.amount) || 0), 0);
+          const newEntry = {
+            id: `pay_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+            date: getIstTodayString(),
+            amount: Number(amountPaidNow),
+            mode,
+            type: paymentType,
+            note,
+          };
+          const nextPayments = [...existingPayments, newEntry];
+          const rawTotalPaid = prevSum + Number(amountPaidNow);
+          const effectiveTotal = total > 0 ? total : rawTotalPaid;
+          const newTotalPaid = Math.min(effectiveTotal, rawTotalPaid);
+          const expectedAdvance = Number(b.pricing?.advanceAmount || Math.round(effectiveTotal / 2));
+          const isAdvPaid =
+            Boolean(b.pricing?.advancePaid) ||
+            paymentType === "advance" ||
+            newTotalPaid >= expectedAdvance;
+          const remainingAfter = Math.max(0, effectiveTotal - newTotalPaid);
+          const nextFinalPaid = remainingAfter === 0 && effectiveTotal > 0;
+          const nextStatus: BookingStatus =
+            isAdvPaid && b.status === "new_deposit_pending" ? "awaiting_footage" : b.status;
 
           const stamp = new Date().toLocaleDateString("en-IN");
-          const logLine = `[જમા ${stamp} • ${mode} • ₹${amountPaidNow.toLocaleString("en-IN")}${
+          const logLine = `[જમા ${stamp} • ${mode} • ${sym}${amountPaidNow.toLocaleString("en-IN")}${
             note ? ` (${note})` : ""
           }]`;
 
           const updatedB: Booking = {
             ...b,
+            status: nextStatus,
             notes: b.notes ? `${b.notes}\n${logLine}` : logLine,
             pricing: {
-              ...(b.pricing || { currency: b.region === "foreign" ? "USD" : "INR" }),
-              totalAmount: total || newTotalPaid,
-              advanceAmount: nextAdvance,
-              finalAmount: nextFinalAmount,
-              advancePaid: nextAdvance > 0 || b.pricing?.advancePaid,
-              finalPaid: nextFinalPaid || (remainingAfter === 0 && total > 0),
+              ...(b.pricing || { currency }),
+              currency,
+              totalAmount: effectiveTotal,
+              advanceAmount: expectedAdvance,
+              finalAmount: Math.max(0, effectiveTotal - expectedAdvance),
+              advancePaid: isAdvPaid,
+              finalPaid: nextFinalPaid,
+              payments: nextPayments,
             },
           };
 
@@ -1227,13 +1279,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
       const paidMatch = bookings.find((b) => b.id === bookingId);
       if (paidMatch) {
+        const sym = paidMatch.pricing?.currency === "USD" ? "$" : "₹";
         logActivity({
           type: "payment_recorded",
           bookingId: paidMatch.id,
           bookingCode: paidMatch.code,
           clientName: paidMatch.coupleNames,
           studioName: paidMatch.studioOrClient,
-          title: `પેમેન્ટ જમા થયું: ₹${amountPaidNow.toLocaleString("en-IN")} (${paidMatch.code})`,
+          title: `પેમેન્ટ જમા થયું: ${sym}${amountPaidNow.toLocaleString("en-IN")} (${paidMatch.code})`,
           detail: `${mode}${note ? ` · ${note}` : ""}`,
         });
       }
@@ -1241,10 +1294,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [bookings, logActivity]
   );
 
-  // Update Frame.io link
+  // Update Frame.io link (also starts 7-day correction window deadline)
   const updateFrameIo = useCallback(
     (id: string, frameIoLink: string) => {
       const prevMatch = bookings.find((b) => b.id === id);
+      const now = new Date();
+      const due = new Date(now);
+      due.setDate(due.getDate() + STUDIO_CONFIG.FRAME_IO_EXPIRY_DAYS);
+
       setBookings((prev) => {
         const updated = prev.map((b) =>
           b.id === id
@@ -1252,7 +1309,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 ...b,
                 frameIoLink,
                 status: "preview_sent" as BookingStatus,
-                previewSentAt: new Date().toISOString(),
+                previewSentAt: now.toISOString(),
+                correctionDueAt: due.toISOString(),
               }
             : b
         );
@@ -1327,34 +1385,44 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [calculateDeliveryDate]
   );
 
-  // Send Footage Reminder
+  // Send Footage / Status Update Reminder (Language-aware & persisted to server)
   const sendFootageReminder = useCallback(
     (id: string, channel: "whatsapp" | "email"): string => {
       const b = bookings.find((item) => item.id === id);
       if (!b) return "";
 
-      const msg = `નમસ્તે ${b.studioOrClient}, RSE સ્ટુડિયોમાંથી યાદી: તમારા પ્રોજેક્ટ "${b.coupleNames}" (${b.code}) નો એડિટિંગ સ્લોટ ${b.slotDate} ના રોજ રિઝર્વ છે. કૃપા કરીને રૉ ફૂટેજ જલ્દી મોકલી આપવા વિનંતી.`;
+      const matchedClient = clients.find(
+        (c) =>
+          c.id === b.clientId ||
+          (b.phone && c.phone.replace(/\D/g, "").slice(-10) === b.phone.replace(/\D/g, "").slice(-10))
+      );
+      const msg = buildClientStatusWhatsAppMessage(b, { client: matchedClient });
+      const entry = {
+        timestamp: new Date().toISOString(),
+        channel,
+        message: msg,
+      };
 
       setBookings((prev) =>
         prev.map((item) => {
           if (item.id !== id) return item;
-          const history = item.reminderHistory || [];
-          return {
+          const updatedItem: Booking = {
             ...item,
-            reminderHistory: [
-              ...history,
-              {
-                timestamp: new Date().toISOString(),
-                channel,
-                message: msg,
-              },
-            ],
+            reminderHistory: [...(item.reminderHistory || []), entry],
           };
+          if (typeof window !== "undefined") {
+            fetch("/api/bookings", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(updatedItem),
+            }).catch(() => {});
+          }
+          return updatedItem;
         })
       );
       return msg;
     },
-    [bookings]
+    [bookings, clients]
   );
 
   // Manual / On-Demand Sync with live book.rsegnr.in + Clients reconciliation
@@ -1540,65 +1608,116 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  return (
-    <Ctx.Provider
-      value={{
-        hydrated,
-        currentUser,
-        login,
-        logout,
-        staff,
-        addStaff,
-        updateStaff,
-        deleteStaff,
-        attendance,
-        punchIn,
-        punchOut,
-        todayRecord,
-        leaveRequests,
-        submitLeaveRequest,
-        updateLeaveStatus,
-        bookings,
-        publicActiveEditsCount,
-        availabilityLoaded,
-        syncLiveBookings,
-        isSyncing,
-        lastSyncedAt,
-        addBooking,
-        addBookingSynced,
-        updateBooking,
-        deleteBooking,
-        updateBookingStatus,
-        assignBooking,
-        recordBookingPayment,
-        updateFrameIo,
-        rescheduleBooking,
-        sendFootageReminder,
-        clients,
-        findClientByPhone,
-        updateClientWhatsAppGroup,
-        invoices,
-        addInvoice,
-        updateInvoice,
-        deleteInvoice,
-        activities,
-        logActivity,
-        services,
-        updateServicePrice,
-        addServiceItem,
-        updateServiceItem,
-        deleteServiceItem,
-        holidays,
-        addHoliday,
-        removeHoliday,
-        calculateDeliveryDate,
-        getSlotAvailability,
-        findNextAvailableSlot,
-      }}
-    >
-      {children}
-    </Ctx.Provider>
+  const contextValue = useMemo<AppState>(
+    () => ({
+      hydrated,
+      currentUser,
+      login,
+      logout,
+      staff,
+      addStaff,
+      updateStaff,
+      deleteStaff,
+      attendance,
+      punchIn,
+      punchOut,
+      todayRecord,
+      leaveRequests,
+      submitLeaveRequest,
+      updateLeaveStatus,
+      bookings,
+      publicActiveEditsCount,
+      availabilityLoaded,
+      syncLiveBookings,
+      isSyncing,
+      lastSyncedAt,
+      addBooking,
+      addBookingSynced,
+      updateBooking,
+      deleteBooking,
+      updateBookingStatus,
+      assignBooking,
+      recordBookingPayment,
+      updateFrameIo,
+      rescheduleBooking,
+      sendFootageReminder,
+      clients,
+      findClientByPhone,
+      updateClientWhatsAppGroup,
+      invoices,
+      addInvoice,
+      updateInvoice,
+      deleteInvoice,
+      activities,
+      logActivity,
+      services,
+      updateServicePrice,
+      addServiceItem,
+      updateServiceItem,
+      deleteServiceItem,
+      holidays,
+      addHoliday,
+      removeHoliday,
+      calculateDeliveryDate,
+      getSlotAvailability,
+      findNextAvailableSlot,
+    }),
+    [
+      hydrated,
+      currentUser,
+      login,
+      logout,
+      staff,
+      addStaff,
+      updateStaff,
+      deleteStaff,
+      attendance,
+      punchIn,
+      punchOut,
+      todayRecord,
+      leaveRequests,
+      submitLeaveRequest,
+      updateLeaveStatus,
+      bookings,
+      publicActiveEditsCount,
+      availabilityLoaded,
+      syncLiveBookings,
+      isSyncing,
+      lastSyncedAt,
+      addBooking,
+      addBookingSynced,
+      updateBooking,
+      deleteBooking,
+      updateBookingStatus,
+      assignBooking,
+      recordBookingPayment,
+      updateFrameIo,
+      rescheduleBooking,
+      sendFootageReminder,
+      clients,
+      findClientByPhone,
+      updateClientWhatsAppGroup,
+      invoices,
+      addInvoice,
+      updateInvoice,
+      deleteInvoice,
+      activities,
+      logActivity,
+      services,
+      updateServicePrice,
+      addServiceItem,
+      updateServiceItem,
+      deleteServiceItem,
+      holidays,
+      addHoliday,
+      removeHoliday,
+      calculateDeliveryDate,
+      getSlotAvailability,
+      findNextAvailableSlot,
+    ]
   );
+
+  return <Ctx.Provider value={contextValue}>{children}</Ctx.Provider>;
 }
 
 export function useApp() {

@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { sendZohoEmail } from "@/lib/zohoMail";
 import { createWhatsAppChatUrl } from "@/lib/phone";
-import { isAuthorizedStudioRequest, escapeHtml } from "@/lib/studioAuth";
+import { escapeHtml, sanitizeHttpUrl } from "@/lib/studioAuth";
+import { checkRateLimit, getClientIp, resolveStudioActor } from "@/lib/studioServerAuth";
 
 export async function POST(req: Request) {
   try {
@@ -33,9 +34,10 @@ export async function POST(req: Request) {
     } = body;
 
     // Protect internal studio email triggers from unauthorized public callers
+    const actor = await resolveStudioActor(req);
     if (
       (type === "task_assigned" || type === "footage_reminder" || type === "work_link_email") &&
-      !isAuthorizedStudioRequest(req)
+      !actor
     ) {
       return NextResponse.json(
         { success: false, error: "Unauthorized internal email trigger." },
@@ -43,9 +45,21 @@ export async function POST(req: Request) {
       );
     }
 
-    if (!clientEmail) {
-      return NextResponse.json({ success: false, error: "Recipient email is required" }, { status: 400 });
+    if (!actor) {
+      const ip = getClientIp(req);
+      const rate = checkRateLimit("email_confirm", ip, 12, 10 * 60 * 1000);
+      if (!rate.allowed) {
+        return NextResponse.json(
+          { success: false, error: "Too many email requests. Please wait a few minutes." },
+          { status: 429 }
+        );
+      }
     }
+
+    if (!clientEmail || typeof clientEmail !== "string" || !clientEmail.includes("@")) {
+      return NextResponse.json({ success: false, error: "Valid recipient email is required" }, { status: 400 });
+    }
+    const cleanSubject = (raw: string) => raw.replace(/[\r\n]+/g, " ").trim();
 
     const senderEmail = process.env.ZOHO_EMAIL || "Hello@rse-edit.com";
     const adminAlertRecipients =
@@ -53,11 +67,12 @@ export async function POST(req: Request) {
 
     // -1. DIRECT WORK LINK / REVIEW EMAIL TO CLIENT (Ideal for Foreign Clients)
     if (type === "work_link_email") {
-      const workLink = body.workLink || body.frameIoLink || rawLink || "";
+      const workLink = sanitizeHttpUrl(body.workLink || body.frameIoLink || rawLink) || "";
       const customMessage = typeof body.customMessage === "string" ? body.customMessage.trim() : "";
-      const emailSubject =
+      const emailSubject = cleanSubject(
         body.customSubject ||
-        `🎬 [Preview Ready] ${bookingCode || "Project"} • ${clientName || "Film"} | RSE Post Production House`;
+          `🎬 [Preview Ready] ${bookingCode || "Project"} • ${clientName || "Film"} | RSE Post Production House`
+      );
 
       const safeLink = escapeHtml(workLink);
       const safeName = escapeHtml(studioName || clientName || "Client");
@@ -115,14 +130,21 @@ Gandhinagar, Gujarat | ${senderEmail}`.trim();
         text: workText,
         html: workHtml,
       });
-      return NextResponse.json({ success: res.success, message: res.message, recipient: clientEmail });
+      if (!res.success) {
+        return NextResponse.json(
+          { success: false, message: res.message, recipient: clientEmail },
+          { status: 502 }
+        );
+      }
+      return NextResponse.json({ success: true, message: res.message, recipient: clientEmail });
     }
 
     // 0. TASK ASSIGNMENT EMAIL TO EDITOR / TEAM MEMBER
     if (type === "task_assigned") {
       const editorEmail = body.editorEmail || clientEmail;
       const editorName = body.editorName || "Team Member";
-      const assignSubject = `🎬 [નવો ટાસ્ક સોંપાયો] ${bookingCode} • ${clientName} (${studioName || "RSE Studio"})`;
+      const safeEditorRawLink = sanitizeHttpUrl(rawLink);
+      const assignSubject = cleanSubject(`🎬 [નવો ટાસ્ક સોંપાયો] ${bookingCode} • ${clientName} (${studioName || "RSE Studio"})`);
       const assignText = `
 નમસ્તે ${editorName},
 
@@ -159,7 +181,7 @@ Gandhinagar, Gujarat | ${senderEmail}`.trim();
         <tr><td style="padding:8px 12px; color:#6E6E73;">પેકેજ</td><td style="padding:8px 12px; font-weight:bold; color:#6B2E4C;">${escapeHtml(packageName || "-")}</td></tr>
         <tr><td style="padding:8px 12px; color:#6E6E73;">સ્લોટ તારીખ</td><td style="padding:8px 12px; font-family:monospace; font-weight:bold;">${escapeHtml(slotDate || "-")}</td></tr>
         <tr><td style="padding:8px 12px; color:#6E6E73;">ડિલિવરી ટાર્ગેટ</td><td style="padding:8px 12px; font-family:monospace; font-weight:bold; color:#15803D;">${escapeHtml(deliveryDate || "-")}</td></tr>
-        ${rawLink ? `<tr><td style="padding:8px 12px; color:#6E6E73;">ફૂટેજ લિંક</td><td style="padding:8px 12px; word-break:break-all;"><a href="${escapeHtml(rawLink)}">${escapeHtml(rawLink)}</a></td></tr>` : ""}
+        ${safeEditorRawLink ? `<tr><td style="padding:8px 12px; color:#6E6E73;">ફૂટેજ લિંક</td><td style="padding:8px 12px; word-break:break-all;"><a href="${escapeHtml(safeEditorRawLink)}">${escapeHtml(safeEditorRawLink)}</a></td></tr>` : ""}
         ${notes ? `<tr><td style="padding:8px 12px; color:#6E6E73;">નોંધ</td><td style="padding:8px 12px;">${escapeHtml(notes)}</td></tr>` : ""}
       </table>
     </div>
@@ -259,12 +281,12 @@ RSE Post Production House
           મુહૂર્ત સ્લોટ બુકિંગ રિક્વેસ્ટ નોંધાઈ ગઈ છે
         </span>
         <div style="font-size: 18px; font-weight: 800; color: #6B2E4C; margin-top: 2px; font-family: monospace;">
-          કોડ: ${bookingCode}
+          કોડ: ${escapeHtml(bookingCode)}
         </div>
       </div>
 
       <p style="font-size: 14px; line-height: 1.6; margin: 0 0 14px;">
-        નમસ્તે <strong>${studioName || clientName}</strong>,
+        નમસ્તે <strong>${escapeHtml(studioName || clientName)}</strong>,
       </p>
       <p style="font-size: 13px; line-height: 1.6; color: #4A4A4C; margin: 0 0 16px;">
         લાભ પાંચમના શુભ મુહૂર્તમાં તમારા વેડિંગ પ્રોજેક્ટ માટે સ્લોટ બુકિંગ રિક્વેસ્ટ અમને મળી ગઈ છે. નીચે તમારી બુકિંગ વિગતો છે:
@@ -275,23 +297,23 @@ RSE Post Production House
         <tbody>
           <tr style="border-bottom: 1px solid #E5E5EA;">
             <td style="padding: 10px 14px; color: #8E8E93; width: 40%;">સ્ટુડિયો / ક્લાયન્ટ</td>
-            <td style="padding: 10px 14px; font-weight: bold; color: #1C1C1E;">${studioName}</td>
+            <td style="padding: 10px 14px; font-weight: bold; color: #1C1C1E;">${escapeHtml(studioName)}</td>
           </tr>
           <tr style="border-bottom: 1px solid #E5E5EA;">
             <td style="padding: 10px 14px; color: #8E8E93;">પ્રોજેક્ટ (કપલ)</td>
-            <td style="padding: 10px 14px; font-weight: bold; color: #1C1C1E;">${clientName}</td>
+            <td style="padding: 10px 14px; font-weight: bold; color: #1C1C1E;">${escapeHtml(clientName)}</td>
           </tr>
           <tr style="border-bottom: 1px solid #E5E5EA;">
             <td style="padding: 10px 14px; color: #8E8E93;">પસંદ કરેલ સર્વિસ</td>
-            <td style="padding: 10px 14px; font-weight: bold; color: #6B2E4C;">${packageName}</td>
+            <td style="padding: 10px 14px; font-weight: bold; color: #6B2E4C;">${escapeHtml(packageName)}</td>
           </tr>
           <tr style="border-bottom: 1px solid #E5E5EA;">
             <td style="padding: 10px 14px; color: #8E8E93;">એડિટિંગ સ્લોટ તારીખ</td>
-            <td style="padding: 10px 14px; font-weight: bold; color: #1C1C1E; font-family: monospace;">${slotDate}</td>
+            <td style="padding: 10px 14px; font-weight: bold; color: #1C1C1E; font-family: monospace;">${escapeHtml(slotDate)}</td>
           </tr>
           <tr style="border-bottom: 1px solid #E5E5EA;">
             <td style="padding: 10px 14px; color: #8E8E93;">અંદાજિત માસ્ટર ડિલિવરી</td>
-            <td style="padding: 10px 14px; font-weight: bold; color: #16A34A; font-family: monospace;">${deliveryDate}</td>
+            <td style="padding: 10px 14px; font-weight: bold; color: #16A34A; font-family: monospace;">${escapeHtml(deliveryDate)}</td>
           </tr>
           <tr style="border-bottom: 1px solid #E5E5EA;">
             <td style="padding: 10px 14px; color: #8E8E93;">૧૫% મુહૂર્ત ફાઇનલ ભાવ</td>
@@ -393,13 +415,13 @@ RSE Post Production House
       </div>
 
       <p style="font-size: 14px; line-height: 1.6; margin-top: 0;">
-        Dear <strong>${studioName || clientName || "Studio Partner"}</strong>,
+        Dear <strong>${escapeHtml(studioName || clientName || "Studio Partner")}</strong>,
       </p>
       <p style="font-size: 14px; line-height: 1.6;">
-        Your editing production slot for <strong>${clientName || "Wedding Project"}</strong> (Booking Code: <code>${bookingCode}</code>) is scheduled to begin on <strong>${slotDate}</strong>.
+        Your editing production slot for <strong>${escapeHtml(clientName || "Wedding Project")}</strong> (Booking Code: <code>${escapeHtml(bookingCode)}</code>) is scheduled to begin on <strong>${escapeHtml(slotDate)}</strong>.
       </p>
       <p style="font-size: 14px; line-height: 1.6;">
-        We have not yet received your hard drive or cloud download link. To guarantee master delivery by <strong>${deliveryDate}</strong>, please dispatch your footage immediately.
+        We have not yet received your hard drive or cloud download link. To guarantee master delivery by <strong>${escapeHtml(deliveryDate)}</strong>, please dispatch your footage immediately.
       </p>
 
       <div style="background-color: #faf5f0; border-left: 4px solid #6b2e4c; padding: 16px; margin: 20px 0; border-radius: 4px; font-size: 13px;">
@@ -706,27 +728,27 @@ ${waLink || "Phone not provided"}
         <tbody>
           <tr style="border-bottom: 1px solid #f4f4f5;">
             <td style="padding: 8px 0; color: #71717a; width: 38%;">Studio Name</td>
-            <td style="padding: 8px 0; font-weight: bold; color: #09090b;">${studioName || "-"}</td>
+            <td style="padding: 8px 0; font-weight: bold; color: #09090b;">${escapeHtml(studioName || "-")}</td>
           </tr>
           <tr style="border-bottom: 1px solid #f4f4f5;">
             <td style="padding: 8px 0; color: #71717a;">Contact Person</td>
-            <td style="padding: 8px 0; font-weight: 600; color: #09090b;">${contactPerson || studioName || "-"}</td>
+            <td style="padding: 8px 0; font-weight: 600; color: #09090b;">${safeContactPerson}</td>
           </tr>
           <tr style="border-bottom: 1px solid #f4f4f5;">
             <td style="padding: 8px 0; color: #71717a;">Couple / Event</td>
-            <td style="padding: 8px 0; font-weight: 600; color: #09090b;">${clientName || "-"}</td>
+            <td style="padding: 8px 0; font-weight: 600; color: #09090b;">${safeClient || "-"}</td>
           </tr>
           <tr style="border-bottom: 1px solid #f4f4f5;">
             <td style="padding: 8px 0; color: #71717a;">WhatsApp Phone</td>
-            <td style="padding: 8px 0; font-weight: bold; color: #09090b; font-family: monospace;">${formattedDisplay || phone || "-"}</td>
+            <td style="padding: 8px 0; font-weight: bold; color: #09090b; font-family: monospace;">${escapeHtml(formattedDisplay || phone || "-")}</td>
           </tr>
           <tr style="border-bottom: 1px solid #f4f4f5;">
             <td style="padding: 8px 0; color: #71717a;">Email Address</td>
-            <td style="padding: 8px 0; color: #09090b;"><a href="mailto:${clientEmail}" style="color: #6b2e4c;">${clientEmail}</a></td>
+            <td style="padding: 8px 0; color: #09090b;"><a href="mailto:${escapeHtml(clientEmail)}" style="color: #6b2e4c;">${escapeHtml(clientEmail)}</a></td>
           </tr>
           <tr>
             <td style="padding: 8px 0; color: #71717a;">Location</td>
-            <td style="padding: 8px 0; color: #09090b;">${city ? `${city}, ` : ""}${country || "India"}</td>
+            <td style="padding: 8px 0; color: #09090b;">${city ? `${escapeHtml(city)}, ` : ""}${escapeHtml(country || "India")}</td>
           </tr>
         </tbody>
       </table>
@@ -739,19 +761,19 @@ ${waLink || "Phone not provided"}
         <tbody>
           <tr style="border-bottom: 1px solid #f4f4f5;">
             <td style="padding: 8px 0; color: #71717a; width: 38%;">Selected Deliverables</td>
-            <td style="padding: 8px 0; font-weight: bold; color: #6b2e4c;">${packageName}</td>
+            <td style="padding: 8px 0; font-weight: bold; color: #6b2e4c;">${safePackage}</td>
           </tr>
           <tr style="border-bottom: 1px solid #f4f4f5;">
             <td style="padding: 8px 0; color: #71717a;">Combined Turnaround</td>
-            <td style="padding: 8px 0; font-weight: bold; color: #09090b;">${clientDays || "-"} Working Days (Summed)</td>
+            <td style="padding: 8px 0; font-weight: bold; color: #09090b;">${escapeHtml(clientDays || "-")} Working Days (Summed)</td>
           </tr>
           <tr style="border-bottom: 1px solid #f4f4f5;">
             <td style="padding: 8px 0; color: #71717a;">Slot Begins (Start Edit)</td>
-            <td style="padding: 8px 0; font-weight: bold; color: #09090b; font-family: monospace;">${slotDate}</td>
+            <td style="padding: 8px 0; font-weight: bold; color: #09090b; font-family: monospace;">${safeSlotDate}</td>
           </tr>
           <tr style="border-bottom: 1px solid #f4f4f5;">
             <td style="padding: 8px 0; color: #71717a;">Guaranteed Delivery Due</td>
-            <td style="padding: 8px 0; font-weight: bold; color: #16a34a; font-family: monospace;">${deliveryDate}</td>
+            <td style="padding: 8px 0; font-weight: bold; color: #16a34a; font-family: monospace;">${safeDeliveryDate}</td>
           </tr>
           <tr style="border-bottom: 1px solid #f4f4f5;">
             <td style="padding: 8px 0; color: #71717a;">Data Ingest Method</td>

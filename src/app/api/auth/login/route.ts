@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import fs from "fs";
 import path from "path";
-import { STAFF as SEED_STAFF } from "@/data/seed";
 import {
   fetchStaffFromMongo,
   isMongoConfigured,
@@ -9,7 +8,9 @@ import {
   syncAllStaffToMongo,
 } from "@/lib/mongodb";
 import { hashPassword, verifyPassword } from "@/lib/passwordHash";
+import { getInitialSeedStaff } from "@/lib/serverSeed";
 import { createSignedSessionToken, STUDIO_COOKIE_NAME } from "@/lib/studioAuth";
+import { checkRateLimit, getClientIp } from "@/lib/studioServerAuth";
 import { StaffMember } from "@/types";
 
 export const dynamic = "force-dynamic";
@@ -18,7 +19,7 @@ const DATA_FILE = path.join(process.cwd(), "src", "data", "staff-live.json");
 const TMP_FILE = "/tmp/rse_staff_live.json";
 
 function readLocalStaffFallback(): StaffMember[] {
-  for (const file of [TMP_FILE, DATA_FILE]) {
+  for (const file of [DATA_FILE, TMP_FILE]) {
     try {
       if (fs.existsSync(file)) {
         const parsed = JSON.parse(fs.readFileSync(file, "utf-8"));
@@ -28,16 +29,28 @@ function readLocalStaffFallback(): StaffMember[] {
       // ignore invalid JSON fallback
     }
   }
-  return SEED_STAFF;
+  return getInitialSeedStaff();
 }
 
 export async function POST(request: NextRequest) {
   try {
+    const ip = getClientIp(request);
     const body = await request.json();
     const rawEmail = typeof body?.email === "string" ? body.email : "";
     const rawPassword = typeof body?.password === "string" ? body.password : "";
 
     const cleanEmail = rawEmail.trim().toLowerCase();
+    const rate = checkRateLimit("login", `${ip}:${cleanEmail}`, 15, 10 * 60 * 1000);
+    if (!rate.allowed) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `ઘણા બધા ખોટા પ્રયાસો થયા. કૃપા કરીને ${rate.retryAfterSec} સેકન્ડ પછી ફરી પ્રયાસ કરો.`,
+        },
+        { status: 429, headers: { "Retry-After": String(rate.retryAfterSec) } }
+      );
+    }
+
     if (!cleanEmail || !rawPassword) {
       return NextResponse.json(
         { success: false, error: "⚠️ કૃપા કરીને ઈમેઈલ અને પાસવર્ડ બંને દાખલ કરો." },
@@ -49,8 +62,9 @@ export async function POST(request: NextRequest) {
     if (isMongoConfigured()) {
       staffList = await fetchStaffFromMongo();
       if (staffList && staffList.length === 0) {
-        await syncAllStaffToMongo(SEED_STAFF);
-        staffList = SEED_STAFF;
+        const seed = getInitialSeedStaff();
+        await syncAllStaffToMongo(seed);
+        staffList = seed;
       }
     }
 
@@ -70,7 +84,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Transparently upgrade legacy plaintext password to scrypt hash on first login
+    // Transparently upgrade legacy plaintext password to scrypt hash on login
     if (pwdCheck.needsRehash) {
       const upgraded: StaffMember = { ...found, password: hashPassword(rawPassword.trim()) };
       if (isMongoConfigured()) {
@@ -99,13 +113,17 @@ export async function POST(request: NextRequest) {
       success: true,
       user: { ...found, password: "" },
     });
-    res.cookies.set(STUDIO_COOKIE_NAME, createSignedSessionToken(), {
-      httpOnly: true,
-      path: "/",
-      sameSite: "lax",
-      secure: isHttps,
-      maxAge: 60 * 60 * 16,
-    });
+    res.cookies.set(
+      STUDIO_COOKIE_NAME,
+      createSignedSessionToken({ staffId: found.id, role: found.role }),
+      {
+        httpOnly: true,
+        path: "/",
+        sameSite: "lax",
+        secure: isHttps,
+        maxAge: 60 * 60 * 16,
+      }
+    );
     return res;
   } catch (error) {
     return NextResponse.json(

@@ -11,7 +11,7 @@ import {
   CheckCircle2,
   Mail,
 } from "lucide-react";
-import { Booking, Client, StaffMember } from "@/types";
+import { Booking, Client, LeaveRequest, StaffMember } from "@/types";
 import { StudioHoliday } from "@/data/servicesData";
 import { generateStudioAdvisorReport } from "@/lib/studioIntelligence";
 
@@ -20,6 +20,7 @@ interface AiAdvisorPanelProps {
   staff: StaffMember[];
   clients: Client[];
   holidays: StudioHoliday[];
+  leaves?: LeaveRequest[];
   onAssignBooking: (bookingId: string, staffId: string) => void;
   onOpenBooking: (booking: Booking) => void;
 }
@@ -29,12 +30,13 @@ export default function AiAdvisorPanel({
   staff,
   clients,
   holidays,
+  leaves = [],
   onAssignBooking,
   onOpenBooking,
 }: AiAdvisorPanelProps) {
   const report = useMemo(
-    () => generateStudioAdvisorReport(bookings, staff, clients, holidays),
-    [bookings, staff, clients, holidays]
+    () => generateStudioAdvisorReport(bookings, staff, clients, holidays, leaves),
+    [bookings, staff, clients, holidays, leaves]
   );
 
   const [question, setQuestion] = useState("");

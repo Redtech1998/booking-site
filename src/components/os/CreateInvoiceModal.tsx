@@ -10,6 +10,8 @@ import {
 } from "@/lib/invoiceDefaults";
 import { Plus, Receipt, Trash2, X } from "lucide-react";
 
+import { getIstTodayString } from "@/lib/slotCapacity";
+
 interface CreateInvoiceModalProps {
   bookings: Booking[];
   clients: Client[];
@@ -73,22 +75,44 @@ export default function CreateInvoiceModal({
   onCreateInvoice,
   onCreated,
 }: CreateInvoiceModalProps) {
-  const nextNumber = `RS/SL/${getCurrentFinancialYearCode()}/${String(invoices.length + 1).padStart(3, "0")}`;
-
   const [bookingId, setBookingId] = useState(initialBookingId || "");
   const [clientName, setClientName] = useState("");
   const [studioName, setStudioName] = useState("");
   const [phone, setPhone] = useState("");
   const [address, setAddress] = useState("");
   const [placeOfSupply, setPlaceOfSupply] = useState(RSE_COMPANY_INFO.placeOfSupply);
-  const [issueDate, setIssueDate] = useState(new Date().toISOString().split("T")[0]);
+  const [issueDate, setIssueDate] = useState(() => getIstTodayString());
   const [dueDate, setDueDate] = useState(getDefaultDueDate());
+  const [currency, setCurrency] = useState<"INR" | "USD" | "GBP" | "EUR">("INR");
+  const [taxMode, setTaxMode] = useState<"cgst_sgst" | "igst" | "export_lut">("cgst_sgst");
   const [discount, setDiscount] = useState("0");
   const [gstPercent, setGstPercent] = useState("0");
   const [previousBalance, setPreviousBalance] = useState("0");
   const [advancePaid, setAdvancePaid] = useState("0");
   const [notes, setNotes] = useState("");
   const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  // Dynamic unique invoice number matching selected issueDate's Financial Year
+  const nextNumber = useMemo(() => {
+    const dt = issueDate ? new Date(`${issueDate}T00:00:00`) : new Date();
+    const fy = getCurrentFinancialYearCode(isNaN(dt.getTime()) ? new Date() : dt);
+    const prefix = `RS/SL/${fy}/`;
+    const maxSeq = invoices.reduce((mx, inv) => {
+      if (!inv.invoiceNumber?.startsWith(prefix)) return mx;
+      const m = inv.invoiceNumber.match(/(\d+)$/);
+      return m ? Math.max(mx, Number(m[1])) : mx;
+    }, 0);
+    return `${prefix}${String(maxSeq + 1).padStart(3, "0")}`;
+  }, [invoices, issueDate]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
 
   const [rows, setRows] = useState<DraftRow[]>([
     {
@@ -114,18 +138,19 @@ export default function CreateInvoiceModal({
       .filter((i) => normalizeDigits(i.phone) === cleanPhone && i.status !== "cancelled")
       .reduce((acc, i) => acc + Math.max(0, i.balanceDue || 0), 0);
 
-    if (invDue > 0) return invDue;
+    const getBookingPaid = (b: Booking) =>
+      Array.isArray(b.pricing?.payments) && b.pricing.payments.length > 0
+        ? b.pricing.payments.reduce((s, p) => s + (Number(p?.amount) || 0), 0)
+        : (b.pricing?.advancePaid ? Number(b.pricing?.advanceAmount || 0) : 0) +
+          (b.pricing?.finalPaid ? Number(b.pricing?.finalAmount || 0) : 0);
 
-    // Otherwise sum pending balances on uninvoiced bookings (excluding selected booking if chosen)
+    // Sum pending balances on uninvoiced bookings (plus any unpaid older archived invoices)
     const invoicedBookingIds = new Set(invoices.map((i) => i.bookingId).filter(Boolean));
-    return bookings
+    const uninvoicedBookingsDue = bookings
       .filter((b) => normalizeDigits(b.phone) === cleanPhone && b.id !== excludeBookingId && !invoicedBookingIds.has(b.id))
-      .reduce((acc, b) => {
-        const paid =
-          (b.pricing?.advancePaid ? b.pricing?.advanceAmount || 0 : 0) +
-          (b.pricing?.finalPaid ? b.pricing?.finalAmount || 0 : 0);
-        return acc + Math.max(0, (b.pricing?.totalAmount || 0) - paid);
-      }, 0);
+      .reduce((acc, b) => acc + Math.max(0, (b.pricing?.totalAmount || 0) - getBookingPaid(b)), 0);
+
+    return invDue + uninvoicedBookingsDue;
   };
 
   const handleSelectBooking = (bId: string) => {
@@ -134,14 +159,28 @@ export default function CreateInvoiceModal({
     if (!bk) return;
 
     const paidAmt =
-      (bk.pricing?.advancePaid ? bk.pricing?.advanceAmount || 0 : 0) +
-      (bk.pricing?.finalPaid ? bk.pricing?.finalAmount || 0 : 0);
+      Array.isArray(bk.pricing?.payments) && bk.pricing.payments.length > 0
+        ? bk.pricing.payments.reduce((s, p) => s + (Number(p?.amount) || 0), 0)
+        : (bk.pricing?.advancePaid ? bk.pricing?.advanceAmount || 0 : 0) +
+          (bk.pricing?.finalPaid ? bk.pricing?.finalAmount || 0 : 0);
+
+    const nextCurr = bk.pricing?.currency || (bk.region === "foreign" ? "USD" : "INR");
+    const pos = bk.country && bk.country !== "India" ? bk.country : bk.city || "Gujarat";
+    setCurrency(nextCurr);
+    setTaxMode(
+      bk.region === "foreign" || nextCurr !== "INR"
+        ? "export_lut"
+        : pos.toLowerCase().includes("gujarat")
+        ? "cgst_sgst"
+        : "igst"
+    );
+    if (bk.region === "foreign") setGstPercent("0");
 
     setClientName(bk.coupleNames || bk.contactPerson || bk.studioOrClient);
     setStudioName(bk.studioOrClient || "");
     setPhone(bk.phone);
     setAddress(bk.city ? `${bk.city}, ${bk.country || "India"}` : bk.country || "");
-    setPlaceOfSupply(bk.country && bk.country !== "India" ? bk.country : "Gujarat");
+    setPlaceOfSupply(pos);
     setAdvancePaid(String(paidAmt));
     setPreviousBalance(String(computeClientPreviousBalance(bk.phone, bk.id)));
 
@@ -177,7 +216,9 @@ export default function CreateInvoiceModal({
     setStudioName(cl.studioName || "");
     setPhone(cl.phone);
     setAddress(cl.city ? `${cl.city}, ${cl.country || "India"}` : cl.country || "");
-    setPlaceOfSupply(cl.country && cl.country !== "India" ? cl.country : "Gujarat");
+    setPlaceOfSupply(cl.country && cl.country !== "India" ? cl.country : cl.city || "Gujarat");
+    setCurrency(cl.region === "foreign" ? "USD" : "INR");
+    setTaxMode(cl.region === "foreign" ? "export_lut" : "cgst_sgst");
     setPreviousBalance(String(computeClientPreviousBalance(cl.phone) || cl.totalPending || 0));
   };
 
@@ -252,6 +293,7 @@ export default function CreateInvoiceModal({
     e.preventDefault();
     if (isSaving) return;
     setIsSaving(true);
+    setSaveError(null);
 
     try {
       const linkedBooking = bookings.find((b) => b.id === bookingId);
@@ -310,26 +352,43 @@ export default function CreateInvoiceModal({
               ],
         subtotal: totals.subtotal,
         discount: totals.disc,
-        gstPercent: totals.gstPct,
-        taxAmount: totals.taxAmount,
+        gstPercent: taxMode === "export_lut" ? 0 : totals.gstPct,
+        taxMode,
+        taxAmount: taxMode === "export_lut" ? 0 : totals.taxAmount,
         previousBalance: totals.prevBal,
-        totalAmount: totals.totalAmount,
+        totalAmount: taxMode === "export_lut" ? totals.taxableValue : totals.totalAmount,
         advancePaid: totals.advPaid,
-        balanceDue: totals.invoiceBalanceDue,
+        balanceDue: Math.max(
+          0,
+          (taxMode === "export_lut" ? totals.taxableValue : totals.totalAmount) - totals.advPaid
+        ),
         status,
-        currency: "INR",
+        currency,
         notes: notes.trim() || undefined,
         bankDetails: RSE_BANK_DEFAULTS,
       });
       onCreated(created);
+    } catch (err: any) {
+      setSaveError(err?.message || "ઇન્વોઇસ સેવ કરવામાં ભૂલ આવી. ફરી પ્રયાસ કરો.");
     } finally {
       setIsSaving(false);
     }
   };
 
+  const currSym = currency === "USD" ? "$" : currency === "GBP" ? "£" : currency === "EUR" ? "€" : "₹";
+
   return (
-    <div className="fixed inset-0 z-[100] bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="bg-white border border-black/10 rounded-[22px] w-full max-w-3xl max-h-[92vh] overflow-y-auto shadow-2xl p-6 custom-scrollbar">
+    <div
+      className="fixed inset-0 z-[100] bg-black/50 backdrop-blur-sm flex items-start sm:items-center justify-center p-4 overflow-y-auto overscroll-contain"
+      role="dialog"
+      aria-modal="true"
+      aria-label="નવું Tax Invoice બનાવો"
+      onClick={onClose}
+    >
+      <div
+        className="bg-white border border-black/10 rounded-[22px] w-full max-w-3xl max-h-[92vh] overflow-y-auto shadow-2xl p-6 custom-scrollbar my-auto"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="flex justify-between items-start mb-4">
           <div>
             <h3 className="text-[18px] font-bold text-[#1d1d1f]">
@@ -546,8 +605,8 @@ export default function CreateInvoiceModal({
                         />
                       </div>
 
-                      <div className="col-span-4 sm:col-span-1">
-                        <label className="block text-[10px] font-bold text-[#86868b] mb-1">
+                      <div className="col-span-4 sm:col-span-2">
+                        <label className="block text-[10px] font-bold text-[#6e6e73] mb-1">
                           UNIT
                         </label>
                         <select
@@ -563,8 +622,8 @@ export default function CreateInvoiceModal({
                       </div>
 
                       <div className="col-span-4 sm:col-span-2">
-                        <label className="block text-[10px] font-bold text-[#86868b] mb-1">
-                          RATE (₹)
+                        <label className="block text-[10px] font-bold text-[#6e6e73] mb-1">
+                          RATE ({currSym})
                         </label>
                         <input
                           type="number"
@@ -577,12 +636,12 @@ export default function CreateInvoiceModal({
                         />
                       </div>
 
-                      <div className="col-span-10 sm:col-span-1 text-right">
-                        <label className="block text-[10px] font-bold text-[#86868b] mb-1">
+                      <div className="col-span-10 sm:col-span-2 text-right">
+                        <label className="block text-[10px] font-bold text-[#6e6e73] mb-1">
                           AMT
                         </label>
-                        <div className="py-1.5 text-[12px] font-bold font-mono text-[#1d1d1f]">
-                          ₹{rowAmt.toLocaleString("en-IN")}
+                        <div className="py-1.5 text-[12px] font-bold font-mono text-[#1d1d1f] tabular-nums">
+                          {currSym}{rowAmt.toLocaleString("en-IN")}
                         </div>
                       </div>
 
@@ -630,11 +689,63 @@ export default function CreateInvoiceModal({
             </div>
           </div>
 
-          {/* Discount, GST, Previous Balance, Advance */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {/* Currency, Tax Mode, Discount, GST, Previous Balance, Advance */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
             <div>
-              <label className="block text-[11px] font-semibold text-[#6e6e73] mb-1">
-                ડિસ્કાઉન્ટ (₹)
+              <label className="block text-[11px] font-semibold text-[#525252] mb-1">
+                ચલણ (Currency)
+              </label>
+              <select
+                value={currency}
+                onChange={(e) => setCurrency(e.target.value as any)}
+                className="w-full px-3 py-2 rounded-xl bg-[#f5f5f7] border border-black/10 text-[13px] font-semibold"
+              >
+                <option value="INR">🇮🇳 INR (₹)</option>
+                <option value="USD">🇺🇸 USD ($)</option>
+                <option value="GBP">🇬🇧 GBP (£)</option>
+                <option value="EUR">🇪🇺 EUR (€)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-[#525252] mb-1">
+                GST પ્રકાર (Tax Mode)
+              </label>
+              <select
+                value={taxMode}
+                onChange={(e) => {
+                  const m = e.target.value as any;
+                  setTaxMode(m);
+                  if (m === "export_lut") setGstPercent("0");
+                }}
+                className="w-full px-3 py-2 rounded-xl bg-[#f5f5f7] border border-black/10 text-[13px] font-semibold"
+              >
+                <option value="cgst_sgst">ગુજરાત (CGST + SGST)</option>
+                <option value="igst">ગુજરાત બહાર (IGST)</option>
+                <option value="export_lut">ફોરેન Export (0% LUT)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-[#525252] mb-1">
+                GST %
+              </label>
+              <select
+                value={taxMode === "export_lut" ? "0" : gstPercent}
+                disabled={taxMode === "export_lut"}
+                onChange={(e) => setGstPercent(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-[#f5f5f7] border border-black/10 text-[13px] font-semibold disabled:opacity-60"
+              >
+                <option value="0">0% (No Tax / Exempt)</option>
+                <option value="18">
+                  {taxMode === "igst" ? "18% IGST" : "18% (9% CGST + 9% SGST)"}
+                </option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-[11px] font-semibold text-[#525252] mb-1">
+                ડિસ્કાઉન્ટ ({currSym})
               </label>
               <input
                 type="number"
@@ -645,21 +756,8 @@ export default function CreateInvoiceModal({
               />
             </div>
             <div>
-              <label className="block text-[11px] font-semibold text-[#6e6e73] mb-1">
-                GST %
-              </label>
-              <select
-                value={gstPercent}
-                onChange={(e) => setGstPercent(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-[#f5f5f7] border border-black/10 text-[13px] font-semibold"
-              >
-                <option value="0">0% (No Tax / ₹0)</option>
-                <option value="18">18% (9% CGST + 9% SGST)</option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-[11px] font-semibold text-[#6e6e73] mb-1">
-                અગાઉની બાકી (Previous Balance ₹)
+              <label className="block text-[11px] font-semibold text-[#525252] mb-1">
+                અગાઉની બાકી (Previous Balance {currSym})
               </label>
               <input
                 type="number"
@@ -670,8 +768,8 @@ export default function CreateInvoiceModal({
               />
             </div>
             <div>
-              <label className="block text-[11px] font-semibold text-[#6e6e73] mb-1">
-                જમા / એડવાન્સ (Advance Paid ₹)
+              <label className="block text-[11px] font-semibold text-[#525252] mb-1">
+                જમા / એડવાન્સ (Advance Paid {currSym})
               </label>
               <input
                 type="number"
@@ -682,6 +780,12 @@ export default function CreateInvoiceModal({
               />
             </div>
           </div>
+
+          {saveError && (
+            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-bold text-red-800">
+              ⚠️ {saveError}
+            </div>
+          )}
 
           <div>
             <label className="block text-[11px] font-semibold text-[#6e6e73] mb-1">
@@ -700,32 +804,38 @@ export default function CreateInvoiceModal({
           <div className="p-4 rounded-xl bg-[#4c1c36]/5 border border-[#4c1c36]/15 flex flex-wrap justify-between items-center gap-3 text-[12px]">
             <div className="flex flex-wrap gap-4">
               <div>
-                <span className="text-[#6e6e73]">આ બિલની રકમ: </span>
+                <span className="text-[#525252]">આ બિલની રકમ: </span>
                 <strong className="font-mono text-[#1d1d1f]">
-                  ₹{totals.totalAmount.toLocaleString("en-IN")}
+                  {currSym}{(taxMode === "export_lut" ? totals.taxableValue : totals.totalAmount).toLocaleString("en-IN")}
                 </strong>
               </div>
               {totals.prevBal > 0 && (
                 <div>
-                  <span className="text-[#6e6e73]">+ અગાઉની બાકી: </span>
+                  <span className="text-[#525252]">+ અગાઉની બાકી: </span>
                   <strong className="font-mono text-amber-700">
-                    ₹{totals.prevBal.toLocaleString("en-IN")}
+                    {currSym}{totals.prevBal.toLocaleString("en-IN")}
                   </strong>
                 </div>
               )}
               {totals.advPaid > 0 && (
                 <div>
-                  <span className="text-[#6e6e73]">- જમા: </span>
+                  <span className="text-[#525252]">- જમા: </span>
                   <strong className="font-mono text-emerald-700">
-                    ₹{totals.advPaid.toLocaleString("en-IN")}
+                    {currSym}{totals.advPaid.toLocaleString("en-IN")}
                   </strong>
                 </div>
               )}
             </div>
             <div>
-              <span className="text-[#6e6e73] font-semibold">કુલ બાકી (Current Balance): </span>
+              <span className="text-[#525252] font-semibold">કુલ બાકી (Current Balance): </span>
               <strong className="text-[16px] font-bold font-mono text-[#4c1c36]">
-                ₹{totals.currentBalance.toLocaleString("en-IN")}
+                {currSym}
+                {Math.max(
+                  0,
+                  (taxMode === "export_lut" ? totals.taxableValue : totals.totalAmount) +
+                    totals.prevBal -
+                    totals.advPaid
+                ).toLocaleString("en-IN")}
               </strong>
             </div>
           </div>
