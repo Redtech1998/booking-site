@@ -698,23 +698,23 @@ export default function BookingPortalPage() {
   return (
     <div className="min-h-screen bg-white text-[#2a2a2a] font-['Open_Sans',sans-serif]">
       {/* ── 01) LIVE PRODUCTION QUEUE & STATUS TICKER ── */}
-      <div className="bg-[#0f0f10] text-[#f5e6cc] text-xs py-2 px-4 border-b border-[#6b2e4c]/50">
+      <div className="bg-[#0f0f10] text-[#f5e6cc] text-[11px] py-2 px-4 border-b border-[#6b2e4c]/50">
         <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-1.5 text-center sm:text-left">
-          <div className="flex items-center space-x-2">
-            <span className="flex h-2 w-2 relative">
+          <div className="flex items-center space-x-2 whitespace-nowrap">
+            <span className="flex h-2 w-2 relative shrink-0">
               <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
               <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-400"></span>
             </span>
             <span className="font-semibold tracking-wide">
               {publicActiveEditsCount > 0
-                ? `Live Production Queue: ${publicActiveEditsCount} Project(s) in Master Post-Production`
-                : "Live Studio Status: Open for New Bookings • 3 Dedicated Edit Suites"}
+                ? `Live Queue: ${publicActiveEditsCount} Project(s) in Post-Production`
+                : "Live Studio Status: Open for Bookings • 3 Dedicated Edit Suites"}
             </span>
           </div>
-          <div className="flex items-center space-x-3 text-[11px] text-[#f5e6cc]/80">
-            <span className="hidden sm:inline">• Adobe Premiere Pro &amp; Apple FCP X</span>
-            <span>• Cinema 4K Color Grading &amp; Audio Mastering</span>
-            <span>• 100% On-Time Delivery Guarantee</span>
+          <div className="flex items-center space-x-3 text-[11px] text-[#f5e6cc]/80 whitespace-nowrap">
+            <span className="hidden md:inline">• Premiere Pro &amp; FCP X</span>
+            <span className="hidden sm:inline">• 4K Color &amp; Audio Mastering</span>
+            <span>• 100% On-Time Delivery</span>
           </div>
         </div>
       </div>
@@ -754,7 +754,7 @@ export default function BookingPortalPage() {
               className="h-10 w-10 rounded-full object-contain shadow-sm border border-[#6b2e4c]/20 group-hover:scale-105 transition-transform"
             />
             <span className="font-['Montserrat',sans-serif] text-sm sm:text-base font-bold text-[#6b2e4c] tracking-wide">
-              RSE | Post Production House
+              | Post Production
             </span>
           </Link>
 
