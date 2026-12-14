@@ -155,11 +155,15 @@ export function sanitizeHttpUrl(url?: unknown): string | undefined {
 
 const ALLOWED_ORIGINS = new Set([
   "https://book.rsegnr.in",
+  "https://os.rsegnr.in",
+  "https://www.os.rsegnr.in",
   "https://rsegnr.in",
   "https://www.rsegnr.in",
   "http://localhost:3100",
+  "http://os.localhost:3100",
   "http://127.0.0.1:3100",
   "http://localhost:3000",
+  "http://os.localhost:3000",
   "http://127.0.0.1:3000",
 ]);
 
@@ -169,10 +173,12 @@ export function getStudioCorsHeaders(
   extraHeaders: string = "Content-Type, Authorization"
 ): Record<string, string> {
   const origin = req?.headers?.get("origin") || "";
+  const reqHost = (req?.headers?.get("x-forwarded-host") || req?.headers?.get("host") || "").toLowerCase();
+  const fallbackOrigin = reqHost.startsWith("os.") ? "https://os.rsegnr.in" : "https://book.rsegnr.in";
   const allowedOrigin =
     origin && (ALLOWED_ORIGINS.has(origin) || origin.endsWith(".vercel.app"))
       ? origin
-      : "https://book.rsegnr.in";
+      : fallbackOrigin;
 
   return {
     "Access-Control-Allow-Origin": allowedOrigin,

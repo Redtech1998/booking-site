@@ -5,6 +5,7 @@ const path = require("path");
 
 const LOCAL_URL = "http://localhost:3100/os";
 const LAN_URL = "http://RSEs-MacBook-Air.local:3100/os";
+const OS_CLOUD_URL = "https://os.rsegnr.in";
 const CLOUD_URL = "https://book.rsegnr.in/os";
 const ICON_PATH = path.join(__dirname, "AppIcon.icns");
 
@@ -28,7 +29,9 @@ async function resolveTargetUrl() {
   if (await checkUrl(LOCAL_URL, 1500)) return LOCAL_URL;
   // 2. Try Studio local Wi-Fi host for secondary MacBooks in office
   if (await checkUrl(LAN_URL, 1500)) return LAN_URL;
-  // 3. Universal Cloud Fallback (Works on any Mac anywhere in the world)
+  // 3. Prefer dedicated Studio OS subdomain once DNS is live
+  if (await checkUrl(OS_CLOUD_URL, 2000)) return OS_CLOUD_URL;
+  // 4. Seamless fallback while os.rsegnr.in DNS propagates
   return CLOUD_URL;
 }
 
@@ -82,7 +85,7 @@ function setupMenu(win) {
             if (!win || win.isDestroyed()) return;
             const currentUrl = win.webContents.getURL();
             const bestUrl = await resolveTargetUrl();
-            if (currentUrl.includes("book.rsegnr.in") && bestUrl !== CLOUD_URL) {
+            if ((currentUrl.includes("book.rsegnr.in") || currentUrl.includes("os.rsegnr.in")) && !bestUrl.includes("rsegnr.in")) {
               win.loadURL(bestUrl);
             } else {
               win.webContents.reload();
@@ -108,7 +111,15 @@ function setupMenu(win) {
           click: () => win && !win.isDestroyed() && win.loadURL(LOCAL_URL),
         },
         {
-          label: "Use Cloud (book.rsegnr.in)",
+          label: "Use Cloud OS (os.rsegnr.in)",
+          click: async () => {
+            if (!win || win.isDestroyed()) return;
+            const target = (await checkUrl(OS_CLOUD_URL, 2000)) ? OS_CLOUD_URL : CLOUD_URL;
+            win.loadURL(target);
+          },
+        },
+        {
+          label: "Use Fallback Cloud (book.rsegnr.in/os)",
           click: () => win && !win.isDestroyed() && win.loadURL(CLOUD_URL),
         },
         { type: "separator" },

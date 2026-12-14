@@ -97,6 +97,14 @@ const PROTECTED_API_PREFIXES = [
 
 export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
+  const rawHost = (req.headers.get("x-forwarded-host") || req.headers.get("host") || "").toLowerCase();
+  const hostname = rawHost.split(":")[0];
+  const isOsHost =
+    hostname === "os.rsegnr.in" || hostname === "www.os.rsegnr.in" || hostname === "os.localhost";
+
+  if (isOsHost && pathname === "/manifest-os.json") {
+    return NextResponse.rewrite(new URL("/manifest.webmanifest", req.url));
+  }
 
   if (pathname.startsWith("/_next") || STATIC_EXACT.has(pathname)) {
     return NextResponse.next();
@@ -114,6 +122,45 @@ export async function middleware(req: NextRequest) {
         { status: 401, headers: { "Content-Type": "application/json" } }
       );
     }
+    return NextResponse.next();
+  }
+
+  if (pathname.startsWith("/api/")) {
+    return NextResponse.next();
+  }
+
+  // Host-aware isolation: `os.rsegnr.in` serves Studio OS directly at `/` and blocks indexing;
+  // `book.rsegnr.in` remains dedicated to public client booking.
+  if (isOsHost) {
+    if (
+      pathname === "/book" ||
+      pathname.startsWith("/book/") ||
+      pathname === "/labh-pancham" ||
+      pathname.startsWith("/labh-pancham/")
+    ) {
+      return NextResponse.redirect(new URL(pathname + req.nextUrl.search, "https://book.rsegnr.in"));
+    }
+    if (pathname === "/") {
+      const res = NextResponse.rewrite(new URL("/os", req.url));
+      res.headers.set("X-Robots-Tag", "noindex, nofollow, noarchive");
+      return res;
+    }
+    const res = NextResponse.next();
+    res.headers.set("X-Robots-Tag", "noindex, nofollow, noarchive");
+    return res;
+  }
+
+  // Optional clean redirect from `book.rsegnr.in/os` -> `https://os.rsegnr.in` once DNS cutover flag is enabled
+  if (pathname === "/os" || pathname.startsWith("/os/")) {
+    if (
+      process.env.NEXT_PUBLIC_OS_SUBDOMAIN_READY === "true" &&
+      hostname === "book.rsegnr.in"
+    ) {
+      return NextResponse.redirect(new URL("/", "https://os.rsegnr.in"));
+    }
+    const res = NextResponse.next();
+    res.headers.set("X-Robots-Tag", "noindex, nofollow, noarchive");
+    return res;
   }
 
   return NextResponse.next();
